@@ -268,15 +268,40 @@ function show({title, body, actions, cancel, wide, focus, own}) {
 // what hides a shown secret again when the app goes out of sight: the editor's password boxes, the history dialog
 const whenHidden = new Set();
 
-let noticeTimer = null;
-// one that stays, such as Importing…, is there until the next notice or the end of its work
-function notice(text, stays) {
-	let toast = $('toast');
-	toast.textContent = text;
-	toast.hidden = false;
-	clearTimeout(noticeTimer);
-	if (! stays)
-		noticeTimer = setTimeout(() => toast.hidden = true, 4000);
+let noticeTimer = null, passing = null;
+// Each a line of its own. One with an action ({label, run}), such as Reopen, has a button for it, which Tab reaches
+// after the app's own, and is there until run takes it away: no later notice takes a failed edit's
+// Reopen with it. One without is there for 4 s, or one that stays, such as Importing…, until the end of its work,
+// unless a later one without takes its place. Its line, for noticeGone.
+function notice(text, stays, action) {
+	let line = el('p', {class: action && 'kept'}, [text]);
+	if (action)
+		line.append(el('button', {type: 'button', text: action.label, onclick: () => action.run()}));
+	else {
+		if (passing)
+			passing.remove();
+		passing = line;
+		clearTimeout(noticeTimer);
+		if (! stays)
+			noticeTimer = setTimeout(() => noticeGone(line), 4000);
+	}
+	$('toast').append(line);
+	$('toast').hidden = false;
+	// in sight at the bottom of a notice that scrolls
+	$('toast').scrollTop = $('toast').scrollHeight;
+	return line;
+}
+
+// a line goes, and the notice with its last
+function noticeGone(line) {
+	line.remove();
+	$('toast').hidden = ! $('toast').hasChildNodes();
+}
+
+// a notice that stays, such as Importing…, goes at the end of its work: unless another has taken its place meanwhile
+function endNotice(text) {
+	if (passing && passing.textContent == text)
+		noticeGone(passing);
 }
 
 // ------------------------------------------------------------ copying

@@ -120,8 +120,10 @@ const Formats = (() => {
 		let utf8 = new TextDecoder();
 		let files = [];
 		let total = 0;
+		// a header said to be past the end of the file, as in one cut short, is damage, told in the app's words rather
+		// than with the browser's RangeError
 		for (let n = 0; n < count; n++) {
-			if (view.getUint32(offset, true) != 0x02014b50)
+			if (offset + 46 > bytes.length || view.getUint32(offset, true) != 0x02014b50)
 				throw new Error(t('notAZip'));
 			let flags = view.getUint16(offset + 8, true);
 			let method = view.getUint16(offset + 10, true);
@@ -142,7 +144,7 @@ const Formats = (() => {
 			total += size;
 			if (total > MAX_UNZIPPED && total > bytes.length)
 				throw new Error(t('zipTooBig'));
-			if (view.getUint32(local, true) != 0x04034b50)
+			if (local + 30 > bytes.length || view.getUint32(local, true) != 0x04034b50)
 				throw new Error(t('notAZip'));
 			let start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
 			let raw = bytes.subarray(start, start + compressed);
@@ -243,9 +245,14 @@ const Formats = (() => {
 			throw new Error(doc.passwordProtected ? t('protectedUnsupported') : t('accountEncryptedExport'));
 		if (doc == null || typeof doc != 'object' || ! Array.isArray(doc.items))
 			throw new Error(t('notBitwarden'));
+		// its folders and collections, where it has any, are lists too: a file with something else there is no export of
+		// Bitwarden's, and is told so in the app's words rather than the browser's
+		let folders = doc.folders || [], collections = doc.collections || doc[KEPT_COLLECTIONS] || [];
+		if (! Array.isArray(folders) || ! Array.isArray(collections))
+			throw new Error(t('notBitwarden'));
 		let incoming = emptyIncoming();
-		incoming.folders = (doc.folders || []).filter(f => f && f.id != null && typeof f.name == 'string');
-		incoming.collections = (doc.collections || doc[KEPT_COLLECTIONS] || []).filter(c => c && c.id != null);
+		incoming.folders = folders.filter(f => f && f.id != null && typeof f.name == 'string');
+		incoming.collections = collections.filter(c => c && c.id != null);
 		incoming.items = doc.items.filter(wellFormed);
 		let dropped = doc.items.filter(i => ! wellFormed(i));
 		incoming.dropped = dropped.length;
@@ -261,13 +268,15 @@ const Formats = (() => {
 	// isn't text, or a list that isn't one, would stop the whole list showing; an id that isn't text could match
 	// another item's
 	function wellFormed(i) {
-		let list = v => v == null || Array.isArray(v) && v.every(x => x != null && typeof x == 'object');
+		// a list where an object belongs would take what the editor writes to it and drop it when saved
+		let obj = x => x != null && typeof x == 'object' && ! Array.isArray(x);
+		let list = v => v == null || Array.isArray(v) && v.every(obj);
 		let ty = i && Types.byType(i.type);
 		let data = ty ? i[ty.key] : null;
-		return i != null && typeof i == 'object' && typeof i.type == 'number' && (i.id == null || typeof i.id == 'string')
+		return obj(i) && typeof i.type == 'number' && (i.id == null || typeof i.id == 'string')
 			&& (i.name == null || typeof i.name == 'string') && list(i.fields) && list(i.passwordHistory)
 			&& (i.collectionIds == null || Array.isArray(i.collectionIds))
-			&& (data == null || typeof data == 'object' && (ty.key != 'login' || list(data.uris) && list(data.fido2Credentials)));
+			&& (data == null || obj(data) && (ty.key != 'login' || list(data.uris) && list(data.fido2Credentials)));
 	}
 
 	// Bitwarden writes an attachment's folder and file names like this (individual-vault-export.service.ts), so
@@ -480,12 +489,11 @@ const Formats = (() => {
 	// anything that isn't a time-based code: counter-based (hotp) codes aren't supported.
 	function storedCode(link) {
 		let text = String(link).trim();
-		let steam = text.match(/^otpauth:\/\/steam\/[^?]*\?(.*)$/i);
-		if (steam) {
-			let secret = new URLSearchParams(steam[1]).get('secret');
-			return secret && Totp.base32Decode(secret) ? 'steam://' + secret.toUpperCase().replace(/[\s=-]/g, '') : null;
-		}
-		if (! /^otpauth:\/\/totp\//i.test(text))
+		let q = Totp.link(text);
+		// its key as it is written, read as leniently as any other
+		if (q != null && q.type == 'steam')
+			return Totp.parse(text) ? 'steam://' + q.get('secret').toUpperCase().replace(/[\s=-]/g, '') : null;
+		if (q == null || q.type != 'totp')
 			return null;
 		let p = Totp.parse(text);
 		if (p == null)
@@ -496,29 +504,27 @@ const Formats = (() => {
 
 	// the issuer and account an otpauth:// link names, from its "Issuer:account" label and issuer parameter
 	function labelOf(link) {
-		try {
-			let url = new URL(link);
-			// Key URI Format: "issuer:account", each part URL-encoded, so a ":" in a name is %3A; the colon between them
-			// may be encoded too, which is taken only when there is no plain one
-			let label = url.pathname.replace(/^\/+/, '');
-			let colon = label.indexOf(':');
-			let sep = 1;
-			if (colon < 0) {
-				colon = label.toUpperCase().indexOf('%3A');
-				sep = 3;
-			}
-			let decode = s => {
-				try {
-					return decodeURIComponent(s);
-				} catch (e) {
-					return s;
-				}
-			};
-			let issuer = url.searchParams.get('issuer') || (colon >= 0 ? decode(label.substring(0, colon)) : '');
-			return {issuer: issuer.trim(), account: decode(colon >= 0 ? label.substring(colon + sep) : label).trim()};
-		} catch (e) {
+		let q = Totp.link(link);
+		if (q == null)
 			return {issuer: '', account: ''};
+		// Key URI Format: "issuer:account", each part URL-encoded, so a ":" in a name is %3A; the colon between them
+		// may be encoded too, which is taken only when there is no plain one
+		let label = q.label;
+		let colon = label.indexOf(':');
+		let sep = 1;
+		if (colon < 0) {
+			colon = label.toUpperCase().indexOf('%3A');
+			sep = 3;
 		}
+		let decode = s => {
+			try {
+				return decodeURIComponent(s);
+			} catch (e) {
+				return s;
+			}
+		};
+		let issuer = q.get('issuer') || (colon >= 0 ? decode(label.substring(0, colon)) : '');
+		return {issuer: issuer.trim(), account: decode(colon >= 0 ? label.substring(colon + sep) : label).trim()};
 	}
 
 	// A list of otpauth:// links, one a line, as Aegis and other authenticator apps export and import. Each becomes
@@ -646,7 +652,11 @@ const Formats = (() => {
 				continue;
 			}
 			let copy = Object.assign({}, f);
-			if (takenFolderIds.has(copy.id))
+			// a new id where the file's is taken, or could be read as one of the folder lists' own choices (all, none, a
+			// collection's c:…, the editor's *new): as an item's, one that isn't plain. Nor is one that is a list or the like,
+			// such as ["all"], which reads as its text wherever an id is read as text, or true or false, no value for a choice
+			if (takenFolderIds.has(copy.id) || copy.id != null && typeof copy.id == 'object' || typeof copy.id == 'boolean' || ! /^[A-Za-z0-9_-]+$/.test(copy.id)
+				|| copy.id === 'all' || copy.id === 'none')
 				copy.id = crypto.randomUUID();
 			// only the vault's own folders are reused by name: two of one name in the file stay two, as in Bitwarden
 			vault.folders.push(copy);
@@ -668,9 +678,13 @@ const Formats = (() => {
 				known.set(f, i);
 		}
 		let takenIds = new Set(vault.items.map(i => i.id));
+		let byId = new Map(vault.items.map(i => [i.id, i]));
 		let newIds = new Map();
 		for (let original of incoming.items) {
-			let same = known.get(fingerprint(original));
+			// the very item when it is still here and still alike (a backup put back), else the first alike: its files
+			// are its own, not those of another of the same name
+			let print = fingerprint(original), own = byId.get(original.id);
+			let same = own != null && fingerprint(own) == print ? own : known.get(print);
 			if (same != null) {
 				result.skipped++;
 				// the item is here already, but files it brings that this one lacks are still added to it below
@@ -678,11 +692,13 @@ const Formats = (() => {
 				continue;
 			}
 			let item = JSON.parse(JSON.stringify(original));
-			if (item.id == null || takenIds.has(item.id))
+			// a new id where the file's is taken, or isn't one Bitwarden would give (a UUID), as it names the item's files
+			if (item.id == null || takenIds.has(item.id) || ! /^[A-Za-z0-9_-]+$/.test(item.id))
 				item.id = crypto.randomUUID();
 			takenIds.add(item.id);
 			newIds.set(original.id, item.id);
-			if (item.folderName != null) {
+			// the CSV readers' folder, by name; a Bitwarden file has no such key, and one that isn't a name is no folder
+			if (typeof item.folderName == 'string' && item.folderName.trim() != '') {
 				item.folderId = folderFor(item.folderName);
 				delete item.folderName;
 			} else if (item.folderId != null) {

@@ -101,6 +101,9 @@ const Vault = (() => {
 	// the ETag each vault read came with: the version a write made from it may replace
 	const tags = new WeakMap();
 	class Changed extends Error {}
+	// whether this Peergos has refused a write over a version that is no longer the file's (412): one that doesn't know
+	// If-Match sends ETags too, and writes whatever If-Match says
+	let refuses = false;
 
 	// whether the data folder's listing has the vault in it; a folder that isn't there yet has nothing in it
 	async function listed() {
@@ -118,8 +121,10 @@ const Vault = (() => {
 		let tag = tags.get(d);
 		let r = await within(signal => fetch(DATA + FILE, {method: 'PUT', body: new TextEncoder().encode(JSON.stringify(d)),
 			headers: tag ? {'If-Match': tag} : {}, signal}));
-		if (r.status == 412)
+		if (r.status == 412) {
+			refuses = true;
 			throw new Changed();
+		}
 		await expect(r, 200, 201);
 	}
 
@@ -157,21 +162,26 @@ const Vault = (() => {
 					await write(fresh);
 				} catch (e) {
 					if (e instanceof Changed) {
-						// 1, 2, 4, 8, 8 s: some 23 s, enough for the client to see the other save
+						// 1, 2, 4, 8, 8 s: some 23 s, enough for the client to see the other save; refused every time, it
+						// is said as it is: another device kept saving
 						if (++changed > 5)
-							throw new Error(t('serverAnswered', 412));
+							throw new Error(t('savingElsewhere'));
 						await new Promise(resolve => setTimeout(resolve, Math.min(1000 * 2 ** (changed - 1), 8000)));
 						attempt--;
 						continue;
 					}
 					// a write Peergos refused is tried again, however long the refusal took: on a slow uplink one
 					// refused for a save from another device comes only after the upload; one it never answered isn't
-					// waited for twice
+					// waited for twice. That one may still be made: it says the version it was sent over (unlisted)
+					if (e instanceof NoAnswer)
+						e.sentOver = tags.get(fresh) || null;
 					if (attempt > 1 || e instanceof NoAnswer)
 						throw e;
 					await new Promise(resolve => setTimeout(resolve, 8000));
 					continue;
 				}
+				// it is a version of its own now, whose tag isn't known until it is read
+				tags.delete(fresh);
 				doc = fresh;
 				return out;
 			}
@@ -199,6 +209,17 @@ const Vault = (() => {
 			patienceFor(bytes.length), true);
 	}
 
+	// Of the files {itemId, id} an edit put up for a save that failed and was given up, those that can be deleted, now
+	// that the vault is d: the ones no item of it lists, once no write of that save Peergos didn't answer (unanswered:
+	// the versions they were sent over) can still be made. Such a write is made only over the version it was sent over
+	// (If-Match), so not once the vault has moved on; one sent without If-Match (null), or to a Peergos not yet seen to
+	// refuse one, could be made at any time, and then none can go (null).
+	function unlisted(files, unanswered, d) {
+		if (unanswered.some(sent => sent == null || ! refuses || sent === tags.get(d)))
+			return null;
+		return files.filter(f => ! d.items.some(i => i.id === f.itemId && (i.attachments || []).some(a => a.id === f.id)));
+	}
+
 	async function deleteAttachment(itemId, attachmentId) {
 		await within(async signal => {
 			let r = await fetch(attachmentPath(itemId, attachmentId), {method: 'DELETE', signal});
@@ -208,5 +229,5 @@ const Vault = (() => {
 		}, PATIENCE, true);
 	}
 
-	return {load, change, get: () => doc, idle: () => queue, offline, readAttachment, writeAttachment, deleteAttachment};
+	return {load, change, get: () => doc, idle: () => queue, offline, readAttachment, writeAttachment, deleteAttachment, unlisted};
 })();

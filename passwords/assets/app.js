@@ -15,13 +15,17 @@ let filterFolder = 'all';
 let query = '';
 let saving = false;
 let importing = false;
-// the items whose star is being saved, whose Edit waits for a save, and the one being deleted: an item view drawn
+// the items whose star is being saved, whose Edit waits for a save, and those being deleted: an item view drawn
 // meanwhile shows them busy
 let starsSaving = new Set();
 let editsWaiting = new Map();
 // an import still writing its files, which an edit waits for: it starts from the files listed
 let importDone = Promise.resolve();
-let deleting = null;
+// and this device's saves of an item, its files still going up included, which an edit of that item waits for too
+let savesOf = new Map();
+let deleting = new Set();
+// a change to the folders still being written
+let foldersWaiting = false;
 const collator = new Intl.Collator(locale, {sensitivity: 'base', numeric: true});
 
 // ------------------------------------------------------------ what the list shows
@@ -52,7 +56,8 @@ function subtitle(item) {
 		return hasValue(d.password) ? '' : hasValue(d.totp) ? t('codeOnly') : '';
 	case 'card': {
 		let last = hasValue(d.number) ? String(d.number).replace(/\s/g, '').slice(-4) : '';
-		return [d.brand, last ? t('endingIn', last) : ''].filter(Boolean).join(' · ') || t('type_card');
+		let brand = hasValue(d.brand) ? shownTypeValue(ty.fields.find(f => f.name == 'brand'), d.brand) : '';
+		return [brand, last ? t('endingIn', last) : ''].filter(Boolean).join(' · ') || t('type_card');
 	}
 	case 'identity':
 		return [d.firstName, d.lastName].filter(hasValue).join(' ') || d.email || t('type_identity');
@@ -142,7 +147,8 @@ phone.addEventListener('change', () => {
 
 // back to the list from the app's own back button, Escape, a delete or a new item left: the step goes with it. The
 // caller draws what has changed, so a long list is drawn once. A dialog up when the step goes, such as an import's
-// after a delete, or Import's own once a new item is left for it, came after: with keep, it isn't answered as Back
+// after a delete, or Import's own once a new item is left for it, came after, as did an edit reopened in a new item's
+// place: with keep, it isn't answered as Back
 let keepDialog = false;
 function toList(keep) {
 	setView('list');
@@ -214,6 +220,9 @@ function renderFilters() {
 }
 
 function renderList() {
+	// nothing to list before the vault is read: the search can be typed in while it loads
+	if (vault == null)
+		return;
 	let ul = $('items');
 	// the keyboard on a row's button stays on it, the row drawn again (a refresh, an import)
 	let at = ul.contains(document.activeElement) ? document.activeElement : null;
@@ -415,7 +424,9 @@ function viewField(label, children, wide) {
 function shownTypeValue(f, value) {
 	if (f.kind == 'month' && /^\d+$/.test(String(value)))
 		return String(value).padStart(2, '0');
-	return String(value);
+	// a choice as the list shows it: a card's Other in the user's language
+	let option = (f.options || []).find(o => o.value === String(value));
+	return option ? option.label : String(value);
 }
 
 function linkedLabel(item, linkedId) {
@@ -447,7 +458,7 @@ function viewItem(item) {
 		busy(edit, t('saving'), true);
 	// as Bitwarden's item view has it, beside Edit: not only inside the editor
 	let remove = button(t('delete'), {icon: 'trash', iconOnly: true, cls: 'quiet danger', focus: 'delete', onclick: () => askDelete(item)});
-	if (deleting === item.id)
+	if (deleting.has(item.id))
 		busy(remove, t('saving'), true);
 	inner.append(el('div', {class: 'head'}, [
 		button(t('backToList'), {icon: 'back', iconOnly: true, cls: 'quiet back', focus: 'back', onclick: () => {
@@ -457,9 +468,8 @@ function viewItem(item) {
 		}}),
 		el('span', {class: 'type big'}, [svg(ty.icon)]),
 		el('div', {class: 'titles'}, [el('h2', {text: itemName(item)}), el('div', {class: 'chips'}, chips)]),
-		star,
-		remove,
-		edit,
+		// together, so that where the name hasn't room beside them they go under it as one
+		el('div', {class: 'tools'}, [star, remove, edit]),
 	]));
 
 	let fields = el('div', {class: 'fields'});
@@ -594,9 +604,9 @@ async function startEdit(item) {
 		editsWaiting.set(item.id, turns);
 		return;
 	}
-	// A change of this device's still being saved, such as a star, is waited for, and so is one started meanwhile (the
-	// star pressed while Edit waits): the edit starts from it, and isn't taken for one made on another device when it
-	// is saved. Edit turns meanwhile, and keeps the keyboard.
+	// A change of this device's still being saved, such as a star or an edit left while its save waits, is waited for, and
+	// so is one started meanwhile (the star pressed while Edit waits): the edit starts from it, and isn't taken for one
+	// made on another device when it is saved. Edit turns meanwhile, and keeps the keyboard.
 	let edit = $('detail').querySelector('.head button.edit');
 	editsWaiting.set(item.id, turns);
 	if (edit)
@@ -605,6 +615,7 @@ async function startEdit(item) {
 		q = Vault.idle();
 		await q;
 		await importDone;
+		await savesOf.get(item.id);
 	}
 	let turn = editsWaiting.get(item.id);
 	editsWaiting.delete(item.id);
@@ -617,7 +628,7 @@ async function startEdit(item) {
 	// it and take its keyboard), on a phone back to the list, where the editor would open out of sight, or this item's
 	// Delete, still being written
 	if (turns != turn || mode != 'view' || currentId !== item.id || dialogOpen || phone.matches && $('app').className != 'show-detail'
-		|| deleting === item.id)
+		|| deleting.has(item.id))
 		return;
 	item = Vault.get().items.find(i => i.id === item.id) || item;
 	revealed.clear();
@@ -673,7 +684,8 @@ async function leaveEdit(next, stays) {
 	if (! stays)
 		turns++;
 	if (mode == 'edit' && draft != null && Editor.isDirty(draft)) {
-		let choice = await ask({title: t('discardTitle'), body: [p(t('discardText'))],
+		// Discard can't stop a save still waiting: that may still go through, and only what was changed since is lost
+		let choice = await ask({title: t('discardTitle'), body: [p(t(draft.pending ? 'discardWaiting' : 'discardText'))],
 			actions: [null, {key: 'keep', label: t('keepEditing')}, {key: 'discard', label: t('discard'), cls: 'danger-outline'}], cancel: 'keep'});
 		if (choice != 'discard')
 			return;
@@ -690,10 +702,9 @@ async function leaveEdit(next, stays) {
 			toList(true);
 		}
 		render();
-		if (left && left.tried) {
-			unsure.push({id: left.item.id, tried: left.tried, removedAttachments: left.removedAttachments});
-			readLanded();
-		}
+		// one whose save still waits is told of by that save, when it ends
+		if (left && hasTries(left) && ! left.pending)
+			giveUp(left);
 	}
 	next();
 	// a new item left, and what came next (another item, say) not placing the keyboard: back on the New item that
@@ -706,8 +717,40 @@ async function leaveEdit(next, stays) {
 // The edits left after a save reported as failed. One may have landed after all, when Peergos finished a write it had
 // stopped answering for, perhaps once the network was back: the vault is read again when the edit is left, and when
 // the app comes back into sight or online, so what landed is shown (the item isn't shown as it was, nor its next edit
-// taken for one made on another device), and said.
+// taken for one made on another device), and said. Once none of its writes can land any more, the files it put up
+// that no item lists are deleted, as they would take up the user's space unseen.
 let unsure = [];
+
+// What the saves of one edit have come to, kept together and made here only. tried: each try, the item as it was sent;
+// uploaded: the files the tries put up ({itemId, id}); unanswered: the versions the writes Peergos didn't answer were
+// sent over; told: the try last said to be stored after all; line: its notice with Reopen, while that is shown; copyId:
+// the id of its copy, once both were kept. An edit has one from its first save (saves), and a new one once a save has
+// gone through; given up, that is what unsure holds. Files left with no edit to go with (a delete's, an import's, a
+// save's leftovers) have one of no edit and no tries.
+function saveRecord(edit, files = [], unanswered = []) {
+	return {edit, tried: [], uploaded: new Map(files.map(f => [f.itemId + '/' + f.id, {itemId: f.itemId, id: f.id}])), unanswered,
+		told: null, line: null, copyId: null};
+}
+
+// whether a save of the edit has been tried and not gone through
+function hasTries(d) {
+	return d.saves != null && d.saves.tried.length > 0;
+}
+
+function giveUp(left) {
+	unsure.push(left.saves);
+	readLanded();
+}
+
+// a record's line goes, and the record says so: what is answered later asks the record, not the page
+function lineGone(rec) {
+	noticeGone(rec.line);
+	rec.line = null;
+}
+
+// whether the edit is still the one in the editor: asked after every wait and every dialog's answer by what works on an
+// edit, which may have been left meanwhile, another there in its place
+const inEditor = d => draft === d;
 
 async function readLanded() {
 	// offline, the read once the network is back looks
@@ -715,33 +758,119 @@ async function readLanded() {
 		return;
 	try {
 		let now = await Vault.load(true);
-		// the latest, whether or not a save of this device's landed: drawn at once, under a dialog too; an editor opened
-		// meanwhile is left as it is, the rest drawn
+		// the latest, whether or not a save of this device's landed: drawn at once, under a dialog too
 		vault = now;
-		let had = document.activeElement;
-		if (saving)
-			renderList();
-		else
-			render();
-		if (had && had !== document.body && (! document.contains(had) || had.getClientRects().length == 0))
-			focusInSight();
+		redraw();
 		tellLanded(now);
 	} catch (e) {}
 }
 
+// What is shown drawn again for a write that ended after it gave back what it held, wherever the user is now: an editor
+// opened meanwhile is left as it is, and a write holding the pane keeps it. The keyboard, if what had it went with the
+// redraw, gets a place.
+function redraw() {
+	let had = document.activeElement;
+	if (saving)
+		renderList();
+	else
+		render();
+	if (had && had !== document.body && (! document.contains(had) || had.getClientRects().length == 0))
+		focusInSight();
+}
+
+// What is stored now is looked over for each edit given up: a try of its found stored is told, and its files are
+// swept once none of its writes can land any more; with that it is done with.
 function tellLanded(now) {
-	for (let left of unsure.slice()) {
-		let landed = now.items.find(i => left.tried.includes(JSON.stringify(i)));
-		if (landed == null)
-			continue;
-		unsure.splice(unsure.indexOf(left), 1);
+	for (let rec of unsure.slice()) {
+		let landed = now.items.find(i => rec.tried.includes(JSON.stringify(i)));
+		if (landed != null)
+			tellTry(rec, landed);
+		if (sweep(rec, now))
+			unsure.splice(unsure.indexOf(rec), 1);
+	}
+}
+
+// A try of an edit found stored (landed) is told, once for each try: a reopened edit's later try that lands is told, as
+// its first was. Its line goes with it if that try is as good as its last.
+function tellTry(rec, landed) {
+	let stored = JSON.stringify(landed), left = rec.edit;
+	if (rec.told !== stored) {
+		rec.told = stored;
 		// the files the edit removed go, as a save's do
-		if (landed.id === left.id)
+		if (landed.id === left.item.id)
 			for (let a of left.removedAttachments)
 				if (! (landed.attachments || []).some(x => x.id === a.id))
 					Vault.deleteAttachment(landed.id, a.id).catch(() => {});
 		notice(t('savedAfterAll', itemName(landed)));
 	}
+	// its last try landed, or an earlier one of the same edit (they differ only in the dates each save set): the notice
+	// that it didn't go through, with Reopen, goes, and the keyboard on it gets a place. Not for what is stored only
+	// looking like the last try, as an item put back as it was does: an earlier try may still land over it
+	let undated = json => JSON.stringify(JSON.parse(json), (k, v) => ['creationDate', 'revisionDate', 'lastUsedDate'].includes(k) ? undefined : v);
+	if (rec.line && undated(stored) == undated(rec.tried[rec.tried.length - 1])) {
+		let had = rec.line.contains(document.activeElement);
+		lineGone(rec);
+		if (had)
+			focusInSight();
+	}
+}
+
+// Once no try of an edit can land any more, the files its tries put up that no item lists are deleted. Whether that
+// was so: until then they are kept.
+function sweep(rec, now) {
+	let gone = Vault.unlisted([...rec.uploaded.values()], rec.unanswered, now);
+	if (gone == null)
+		return false;
+	for (let f of gone) {
+		Vault.deleteAttachment(f.itemId, f.id).catch(() => {});
+		// reopened, the edit puts it up again under a new name, which a delete that lands late can't take
+		for (let a of rec.edit ? rec.edit.addedAttachments : [])
+			if (a.id === f.id)
+				a.id = crypto.randomUUID();
+	}
+	return true;
+}
+
+// Reopen, on the notice that the save of an edit left while it waited didn't go through: the edit back in the editor as
+// it was left, to be saved again. It is no longer given up, so the files it put up are its own again. One whose item
+// has been deleted meanwhile comes back as a new item, under an id of its own, which no late delete of the old one's
+// files can reach. Not while a save, an import, a dialog or the item's delete holds the app: the notice stays, and goes
+// once the edit is back.
+function reopen(d) {
+	let rec = d.saves;
+	if (saving || importing || dialogOpen || deleting.has(d.item.id))
+		return;
+	leaveEdit(() => {
+		// asked "Discard your changes?" first, and a try found stored meanwhile: its line has gone, and it stays saved
+		if (rec.line == null)
+			return;
+		if (unsure.includes(rec))
+			unsure.splice(unsure.indexOf(rec), 1);
+		lineGone(rec);
+		// a folder made in the edit that the vault has one of the name of by now, made in Folders meanwhile: the edit is in
+		// that one, and the name is offered, and stored, once. Not one a try of the edit has stored: that is the vault's own
+		d.newFolders = d.newFolders.filter(f => {
+			let named = vault.folders.some(x => x.id === f.id) ? null : vault.folders.find(x => x.name == f.name);
+			if (named && d.item.folderId === f.id)
+				d.item.folderId = named.id;
+			return ! named;
+		});
+		if (! d.isNew && ! Vault.get().items.some(i => i.id === d.item.id)) {
+			notice(t('reopenedAsNew', itemName(d.item)));
+			d.isNew = true;
+			d.item.id = crypto.randomUUID();
+			delete d.item.attachments;
+			d.removedAttachments = [];
+		}
+		revealed.clear();
+		draft = d;
+		mode = 'edit';
+		currentId = d.item.id;
+		setView('detail');
+		openStep();
+		render();
+		$('e-name').focus();
+	});
 }
 
 // Bitwarden keeps a password's earlier values, newest first, and the earlier values of hidden fields as
@@ -765,70 +894,153 @@ function recordHistory(before, after, now) {
 		after.passwordHistory = history.concat(after.passwordHistory || []);
 }
 
-// listed: the ids of the files the item as stored lists
+// doc: the vault as read, the item changed in it; names: the names of the items stored, for a copy's
 class ChangedElsewhere extends Error {
-	constructor(listed) {
+	constructor(doc, names) {
 		super();
-		this.listed = listed;
+		this.doc = doc;
+		this.names = names;
 	}
+}
+
+// A save, a delete or a change to the folders that hasn't ended within this long gives back what it holds, so the user can
+// go on, and goes on waiting as long as the vault's own writes wait; its end is told when it comes. Peergos may not be
+// answering (its server down, or a network that doesn't reach it), or it may just be long: tried again after another
+// device's saves, or a large file going up.
+const SLOW = 20000;
+
+// Holds the app for a save, a delete or a change to the folders, so nothing else is started meanwhile; pane: the open
+// item or form too, which holds still. Not ended within SLOW, what is held is given back and slow() says so, while the
+// write goes on waiting. Gives what the write calls at its end: it frees what is still held, and says whether it was.
+function hold(pane, slow) {
+	let held = true;
+	let set = on => {
+		held = saving = on;
+		if (pane)
+			$('detail').inert = on;
+	};
+	set(true);
+	let timer = setTimeout(() => {
+		set(false);
+		slow();
+	}, SLOW);
+	return () => {
+		clearTimeout(timer);
+		let had = held;
+		if (held)
+			set(false);
+		return had;
+	};
 }
 
 // Saves the draft. asCopy saves it as a new item beside the one it was opened from.
 async function saveDraft(asCopy) {
+	// the edit in the editor now is the one saved, whatever is there once Peergos has answered (inEditor)
+	let d = draft;
 	// not while a dialog is open over the editor (Ctrl+S reaches here under one), nor without the editor's form
-	if (saving || draft == null || dialogOpen || ! $('e-save'))
+	if (saving || d == null || dialogOpen || ! $('e-save'))
 		return;
-	// nor while a file picked a moment ago is still being read: Save turns until it is, so none is left out, and a
-	// press meanwhile is told why nothing happens
-	if (Editor.reading(draft)) {
-		notice(t(Editor.readingWhat(draft) == 'files' ? 'stillReading' : 'pictureStillReading'));
+	// nor while its last save still waits for Peergos: one at a time, so none is written twice or over a later one
+	if (d.pending) {
+		notice(t('saveWaiting'));
 		return;
 	}
-	if (! Editor.validate(draft, $('detail')))
+	// nor while the item is still being deleted
+	if (deleting.has(d.item.id)) {
+		notice(t('deleteSlow', itemName(d.item)));
 		return;
-	let d = draft;
-	saving = true;
+	}
+	// nor while a file picked a moment ago is still being read: Save turns until it is, so none is left out, and a
+	// press meanwhile is told why nothing happens
+	if (Editor.reading(d)) {
+		notice(t(Editor.readingWhat(d) == 'files' ? 'stillReading' : 'pictureStillReading'));
+		return;
+	}
+	if (! Editor.validate(d, $('detail')))
+		return;
+	d.pending = true;
+	let ended, of = d.item.id;
+	let saves = Promise.all([savesOf.get(of), new Promise(resolve => ended = resolve)]);
+	savesOf.set(of, saves);
 	busy($('e-save'), t('saving'));
 	// the form holds still while it is saved: what is typed meanwhile would not be in the save. That takes the keyboard,
-	// which a save that fails gives back.
-	let typedIn = document.activeElement;
-	$('detail').inert = true;
-	// the save works on a copy, so one that fails leaves the draft as it was, to be saved again
-	let item = JSON.parse(JSON.stringify(d.item));
+	// which a save that fails, or is slow, gives back. Not ended within SLOW: the form is given back with the edit in it
+	// to go on with, and that is said; the save goes on waiting, Save turning, and its end is told when it comes
+	let typedIn = document.activeElement, slowSaid = null;
+	let release = hold(true, () => {
+		if ($('e-save')) {
+			busy($('e-save'), null);
+			Editor.saveTurns($('detail'), d);
+		}
+		giveBack();
+		slowSaid = notice(t('saveSlow'));
+	});
+	// the save works on a copy, so one that fails leaves the draft as it was, to be saved again; what is changed once
+	// the form is given back is for the next save
+	let taken = JSON.stringify(d.item), added = d.addedAttachments.slice(), removed = d.removedAttachments.slice();
+	let item = JSON.parse(taken);
 	let now = new Date().toISOString();
 	if (Types.of(item).key == 'login' && item.login.uris)
 		item.login.uris = item.login.uris.filter(u => hasValue(u.uri));
 	if (! d.isNew)
 		recordHistory(d.before, item, now);
 	item.revisionDate = now;
+	// what this edit's saves have tried: one reported as failed may have landed, and is this device's own
+	let rec = d.saves = d.saves || saveRecord(d);
 	if (asCopy) {
 		// a copy reported as failed may have landed: trying again writes that copy again, not a second one
-		item.id = d.copyId = d.copyId || crypto.randomUUID();
+		item.id = rec.copyId = rec.copyId || crypto.randomUUID();
 		item.creationDate = now;
+		item.name = d.copyName;
 		// the files are kept under the original's id, so they stay the original's
 		delete item.attachments;
 	}
 	// the files added in the editor are the item's (the copy's, when both are kept), listed once they are written; one
 	// that couldn't be read has left the list
-	let added = d.addedAttachments.slice();
 	if (added.length > 0)
 		item.attachments = (item.attachments || []).concat(added.map(a => ({id: a.id, fileName: a.fileName, size: a.bytes.length})));
-	// what this edit has tried to write: one reported as failed may have landed, and is this device's own
-	let tried = d.tried = (d.tried || []).concat([JSON.stringify(item)]);
+	let sent = JSON.stringify(item);
+	rec.tried.push(sent);
 	// as Bitwarden's server refuses an edit whose last known revision is out of date: what another device did to this
-	// item since the edit began, a star or a delete included, isn't written over. The conflict, or null.
+	// item since the edit began, a star or a delete included, isn't written over; nor, once a try of a new item's that was
+	// reported as failed has landed, what another device did to it since. The conflict, or null.
 	let conflict = doc => {
 		let at = doc.items.findIndex(x => x.id === item.id);
 		let stored = at >= 0 ? JSON.stringify(doc.items[at]) : null;
-		if (d.isNew || asCopy || at >= 0 && (stored == JSON.stringify(d.before) || tried.includes(stored)))
+		if (asCopy || d.isNew && at < 0 || at >= 0 && (stored == JSON.stringify(d.before) || rec.tried.includes(stored)))
 			return null;
-		return new ChangedElsewhere(new Set((at >= 0 && doc.items[at].attachments || []).map(x => x.id)));
+		return new ChangedElsewhere(doc, doc.items.filter(x => x.id !== rec.copyId).map(x => x.name));
 	};
 	let uploaded = [];
+	// the keyboard back where it was typed, else on Save; not when it has gone to the page around the app meanwhile
+	let giveBack = () => {
+		if (! document.hasFocus() || document.activeElement != document.body)
+			return;
+		if (typedIn && typedIn !== document.body && document.contains(typedIn) && typedIn.getClientRects().length > 0)
+			typedIn.focus();
+		if (document.activeElement == document.body && $('e-save'))
+			$('e-save').focus();
+	};
+	// the save is over: the form free, if this save still held it, Save as the edit has it now, and the notice that it
+	// is slow gone, as what came of it is told. Whether it held it.
+	let end = () => {
+		if (slowSaid)
+			noticeGone(slowSaid);
+		d.pending = false;
+		ended();
+		if (savesOf.get(of) === saves)
+			savesOf.delete(of);
+		let had = release();
+		if (inEditor(d) && $('e-save')) {
+			busy($('e-save'), null);
+			Editor.saveTurns($('detail'), d);
+		}
+		return had;
+	};
 	try {
 		// the files go up first, so the item never lists one that isn't there; asked about a conflict before they go,
 		// so "Keep editing" doesn't send them again each time. One written by a save that then failed is written
-		// again, under the same name, by the next; if the edit is given up it stays unlisted.
+		// again, under the same name, by the next; if the edit is given up, it goes once no try can land (sweep).
 		if (added.length > 0) {
 			if (Vault.offline())
 				throw new Error(t('offline'));
@@ -837,72 +1049,144 @@ async function saveDraft(asCopy) {
 				throw early;
 		}
 		for (let a of added) {
+			rec.uploaded.set(item.id + '/' + a.id, {itemId: item.id, id: a.id});
 			await Vault.writeAttachment(item.id, a.id, a.bytes);
 			uploaded.push(a);
 		}
 		await Vault.change(doc => {
 			let at = doc.items.findIndex(x => x.id === item.id);
 			// a write reported as failed may have landed: on the retry this very save is what is stored
-			if (at >= 0 && JSON.stringify(doc.items[at]) == tried[tried.length - 1])
+			if (at >= 0 && JSON.stringify(doc.items[at]) == sent)
 				return;
 			let late = conflict(doc);
 			if (late)
 				throw late;
 			for (let f of d.newFolders)
-				if (item.folderId == f.id && ! doc.folders.some(x => x.id == f.id))
-					doc.folders.push(f);
+				if (item.folderId == f.id && ! doc.folders.some(x => x.id == f.id)) {
+					// one of its name made meanwhile, in Folders or on another device, is the one: the name is stored once.
+					// The item as it is sent then is a try of its own, the one a retry or a late landing is known by
+					let named = doc.folders.find(x => x.name == f.name);
+					if (named == null)
+						doc.folders.push(f);
+					else {
+						item.folderId = named.id;
+						rec.tried.push(sent = JSON.stringify(item));
+					}
+				}
 			if (at >= 0)
 				doc.items[at] = item;
 			else
 				doc.items.push(item);
 		});
 	} catch (e) {
-		saving = false;
-		$('detail').inert = false;
-		if ($('e-save'))
-			busy($('e-save'), null);
-		if (! (e instanceof ChangedElsewhere)) {
-			notice(t('couldNotSave', e.message));
-			if (document.hasFocus() && document.activeElement == document.body) {
-				if (typedIn && typedIn !== document.body && document.contains(typedIn) && typedIn.getClientRects().length > 0)
-					typedIn.focus();
-				if (document.activeElement == document.body && $('e-save'))
-					$('e-save').focus();
-			}
-			return;
-		}
+		let had = end();
+		if (e.sentOver !== undefined)
+			rec.unanswered.push(e.sentOver);
 		// the files this try put up that nothing lists are let go, and get new names for the save the user chooses
-		// next to write them under (the copy's id, for both kept): a delete that lands late can't take what that writes
+		// next to write them under (the copy's id, for both kept): a delete that lands late can't take what that writes.
+		// Not while an earlier try of this edit that Peergos didn't answer could still land and list them: as a given-up
+		// edit's, they are kept, and go with the edit's other files once none can.
+		let gone = e instanceof ChangedElsewhere
+			&& Vault.unlisted(uploaded.map(a => ({itemId: item.id, id: a.id})), rec.unanswered, e.doc) || [];
 		for (let a of uploaded)
-			if (! e.listed.has(a.id)) {
+			if (gone.some(f => f.id === a.id)) {
 				Vault.deleteAttachment(item.id, a.id).catch(() => {});
 				a.id = crypto.randomUUID();
 			}
-		let choice = await ask({title: t('conflictTitle', itemName(d.before)), body: [p(t('conflictText'))], own: true,
+		// the item changed elsewhere goes by the name it had when the edit began; a new one, by the name it is saved under
+		let changed = t('conflictTitle', itemName(d.isNew ? item : d.before));
+		// the edit left while its save waited is given up, as one whose save failed is when it is left; that the save
+		// didn't go through is said, as it would be had it gone through, and stays said, with Reopen to take the edit up
+		// again, until that does: it went with the editor, and this may come minutes later, while the user is looking
+		// elsewhere
+		if (! inEditor(d)) {
+			giveUp(d);
+			rec.line = notice(t('earlierSaveFailed', itemName(item), e instanceof ChangedElsewhere ? changed : e.message), true,
+				{label: t('reopen'), run: () => reopen(d)});
+			return;
+		}
+		if (! (e instanceof ChangedElsewhere)) {
+			notice(t('couldNotSave', e.message));
+			if (had)
+				giveBack();
+			return;
+		}
+		let choice = await ask({title: changed, body: [p(t('conflictText'))], own: true,
 			actions: [null, {key: 'edit', label: t('keepEditing')}, {key: 'both', label: t('keepBoth'), cls: 'primary'}], cancel: 'edit'});
-		if (choice == 'both')
+		// asked behind "Discard your changes?", it is answered once this edit has gone, perhaps with another in the editor
+		// (one reopened): nothing of this edit is left to keep, and that other one isn't saved in its place
+		if (! inEditor(d))
+			return;
+		if (choice == 'both') {
+			// under a name it can be told apart by, "Name (2)"; a copy of this edit that has landed already keeps its own
+			d.copyName = Editor.copyName(d.item.name, e.names);
 			await saveDraft(true);
+		}
 		// Save lost the keyboard while it was busy: it gets it back, to be pressed again once the edit is looked over
 		else if ($('e-save') && document.hasFocus())
 			$('e-save').focus();
 		return;
 	}
-	saving = false;
-	$('detail').inert = false;
-	for (let a of d.removedAttachments)
+	let had = end();
+	for (let a of removed)
 		Vault.deleteAttachment(item.id, a.id).catch(() => {});
 	vault = Vault.get();
-	mode = 'view';
-	draft = null;
-	currentId = item.id;
-	notice(t('saved'));
-	render();
+	// the files earlier tries of this edit put up that this save doesn't list, such as one let go since, go too, unless
+	// a try that went unanswered could still land: then they are looked at again with the edits given up, as this edit
+	// may end before they can go
+	for (let a of added)
+		rec.uploaded.delete(item.id + '/' + a.id);
+	let gone = Vault.unlisted([...rec.uploaded.values()], rec.unanswered, vault);
+	if (gone != null)
+		for (let f of gone)
+			Vault.deleteAttachment(f.itemId, f.id).catch(() => {});
+	else if (rec.uploaded.size > 0)
+		unsure.push(saveRecord(null, [...rec.uploaded.values()], rec.unanswered));
+	// its tries are behind it. Its copy's id stays (a copy reported as failed may have landed) until a copy is kept: that
+	// goes on as the copy, the open item now, and kept again it is a copy of the copy
+	d.saves = saveRecord(d);
+	if (! asCopy)
+		d.saves.copyId = rec.copyId;
+	// Answered in time, the save ends: the item is shown, saved. Answered after the form was given back, that is said,
+	// wherever the user is now: with nothing changed in the editor since, the save ends the same way (unless a dialog is
+	// at work on the form); with the edit gone on, it goes on from what was saved.
+	let same = (x, y) => x.length == y.length && x.every((a, i) => a === y[i]);
+	if (! had)
+		notice(t('savedAfterAll', itemName(item)));
+	if (inEditor(d) && (had || JSON.stringify(d.item) == taken && same(d.addedAttachments, added) && same(d.removedAttachments, removed)
+			&& ! Editor.reading(d) && ! dialogOpen)) {
+		mode = 'view';
+		draft = null;
+		currentId = item.id;
+		if (had)
+			notice(t('saved'));
+		render();
+	} else if (inEditor(d)) {
+		currentId = item.id;
+		Editor.carryOn(d, item, JSON.parse(taken), added, removed, vault.folders);
+		render();
+	} else {
+		// the edit left meanwhile
+		redraw();
+	}
+	// and the edits given up before: no try of theirs can land over this save
+	tellLanded(vault);
 }
 
 async function askDelete(item) {
 	// a delete already under way is not asked for again: its end would close whatever was opened after the first
 	if (saving) {
 		notice(t('saving'));
+		return;
+	}
+	// nor one still waiting after the pane was given back
+	if (deleting.has(item.id)) {
+		notice(t('deleteSlow', itemName(item)));
+		return;
+	}
+	// nor from an editor whose save still waits for Peergos, whose end changes the form
+	if (draft != null && draft.pending) {
+		notice(t('saveWaiting'));
 		return;
 	}
 	let choice = await ask({title: t('deleteTitle', itemName(item)), body: [p(t('deleteText'))],
@@ -912,14 +1196,25 @@ async function askDelete(item) {
 	// the attachments are the stored item's: from the editor, item is the draft, which may have let some go already
 	let stored = null;
 	// a delete under way ends the edit itself, as a save does: Back meanwhile doesn't ask about the changes, and the
-	// form holds still
-	saving = true;
-	$('detail').inert = true;
+	// form holds still. Not ended within SLOW, as a save: the pane is given back, Delete still turning, and the delete
+	// goes on waiting; its end is told when it comes
+	let release = hold(true, () => {
+		refocus();
+		notice(t('deleteSlow', itemName(item)));
+	});
 	// and nothing else opens until it is written, so its Delete turns meanwhile, as a star does
-	deleting = item.id;
+	deleting.add(item.id);
 	let pressed = $('detail').querySelector('.head button.danger, .edit-actions button.danger');
 	if (pressed)
 		busy(pressed, t('saving'), true);
+	// the Delete in sight, which a redraw meanwhile may have made anew, gets back the keyboard the inert pane took from
+	// it: unless the keyboard has gone meanwhile to the page around the app
+	let refocus = () => {
+		let now = $('detail').querySelector('button.danger.busy');
+		if (now && document.activeElement == document.body && document.hasFocus())
+			now.focus();
+		return now;
+	};
 	try {
 		await Vault.change(doc => {
 			// a retry after a write that landed finds the item gone already: what the first try found is kept
@@ -927,31 +1222,38 @@ async function askDelete(item) {
 			doc.items = doc.items.filter(x => x.id !== item.id);
 		});
 	} catch (e) {
-		notice(t('couldNotDelete', e.message));
+		notice(t('couldNotDelete', itemName(item), e.message));
+		// one Peergos didn't answer may still be made: the item's files go once it has, as a given-up edit's do
+		if (e.sentOver !== undefined)
+			unsure.push(saveRecord(null, ((stored || item).attachments || []).map(a => ({itemId: item.id, id: a.id})), [e.sentOver]));
 		return;
 	} finally {
-		saving = false;
-		$('detail').inert = false;
-		deleting = null;
-		// the Delete in sight, which a redraw meanwhile may have made anew
-		pressed = $('detail').querySelector('button.danger.busy');
-		if (pressed) {
+		release();
+		deleting.delete(item.id);
+		// this item's Delete, unless another item is open by now
+		pressed = currentId === item.id ? refocus() : null;
+		if (pressed)
 			busy(pressed, null, true);
-			// the inert pane took the keyboard from it: unless the keyboard has gone meanwhile to the page around the app
-			if (document.activeElement == document.body && document.hasFocus())
-				pressed.focus();
-		}
 	}
 	// and the files an edit of it removed, or put up for a save that didn't list them: nothing lists them any more
 	let edited = draft && draft.item.id === item.id ? draft.removedAttachments.concat(draft.addedAttachments) : [];
 	for (let a of ((stored || item).attachments || []).concat(edited))
 		Vault.deleteAttachment(item.id, a.id).catch(() => {});
+	// an edit of it whose saves failed is given up, as one left is: the files its tries put up that it no longer lists
+	// (one let go since, or a copy's) go once none of those tries can land
+	if (draft && draft.item.id === item.id && hasTries(draft))
+		giveUp(draft);
 	vault = Vault.get();
+	notice(t('deleted', itemName(item)));
+	// ended late, with another item open by now: that stays as it is
+	if (currentId !== item.id) {
+		redraw();
+		return;
+	}
 	mode = 'view';
 	draft = null;
 	currentId = null;
 	toList(true);
-	notice(t('deleted', itemName(item)));
 	// the keyboard, which the redraw takes, goes to the row now in the deleted one's place, or back to a row the user
 	// has moved to meanwhile; an item the list's filter hides has no place in it: the keyboard goes to the first row in
 	// sight, and the list stays where it is
@@ -1024,19 +1326,21 @@ async function manageFolders() {
 		// an import keeps a folder id that isn't text, such as 1, as it came
 		let folder = vault.folders.find(f => String(f.id) === key.substring(key.indexOf(':') + 1));
 		let id = folder && folder.id;
+		// one that gave the app back before it ended isn't followed by the folders again: its end is told when it comes
+		let held = true;
 		if (key == 'new') {
 			let name = await Editor.askFolderName(vault.folders);
 			let made = {id: crypto.randomUUID(), name: name};
 			// a write reported as failed may have landed: on the retry, or on making it again, the folder is there already
 			if (name != null)
-				await changeFolders(doc => {
+				held = await changeFolders(doc => {
 					if (! doc.folders.some(f => f.id === made.id || f.name === made.name))
 						doc.folders.push(made);
 				});
 		} else if (key.startsWith('rename:') && folder) {
 			let name = await Editor.askFolderName(vault.folders.filter(f => f.id !== id), {title: t('renameFolderTitle', folder.name), action: t('rename'), value: folder.name});
 			if (name != null && name != folder.name)
-				await changeFolders(doc => {
+				held = await changeFolders(doc => {
 					let f = doc.folders.find(x => x.id === id);
 					if (f)
 						f.name = name;
@@ -1045,7 +1349,7 @@ async function manageFolders() {
 			let choice = await ask({title: t('deleteFolderTitle', folder.name), body: [p(t('deleteFolderText'))],
 				actions: [null, {key: 'cancel', label: t('cancel')}, {key: 'delete', label: t('delete'), cls: 'danger-outline'}], cancel: 'cancel'});
 			if (choice == 'delete')
-				await changeFolders(doc => {
+				held = await changeFolders(doc => {
 					doc.folders = doc.folders.filter(f => f.id !== id);
 					for (let item of doc.items)
 						if (item.folderId === id)
@@ -1054,27 +1358,34 @@ async function manageFolders() {
 		} else {
 			return;
 		}
+		if (! held)
+			return;
 	}
 }
 
-// a change to the folders, written as an item's is: the vault is read again and only the change applied
+// A change to the folders, written as an item's is: the vault is read again and only the change applied. Not ended within
+// SLOW, as a save: the app is given back, Folders still turning, and the change goes on waiting; its end is told when it
+// comes. Whether it ended in time.
 async function changeFolders(change) {
-	saving = true;
+	let release = hold(false, () => notice(t('foldersSlow')));
+	foldersWaiting = true;
 	// nothing opens until it is written, so the Folders button turns meanwhile
 	busy($('foldersButton'), t('saving'), true);
-	try {
-		await Vault.change(change);
-	} catch (e) {
-		notice(t('couldNotSave', e.message));
-		// one reported as failed may have landed: the folders shown are read again, unless there is no network to read from
-		if (! Vault.offline())
-			await Vault.load().catch(() => {});
-	} finally {
-		saving = false;
-		busy($('foldersButton'), null, true);
+	let failed = await Vault.change(change).then(() => null, e => e);
+	let held = release();
+	if (failed) {
+		notice(held ? t('couldNotSave', failed.message) : t('foldersNotSaved', failed.message));
+		// one reported as failed may have landed: the folders shown are read again, as after a save, without holding the app
+		// for a read Peergos may not answer
+		readLanded();
+	} else if (! held) {
+		notice(t('foldersSaved'));
 	}
+	foldersWaiting = false;
+	busy($('foldersButton'), null, true);
 	vault = Vault.get();
-	render();
+	redraw();
+	return held;
 }
 
 // Peergos asks the user to confirm the name, and saves into the user's home folder: apps can't download. An older
@@ -1294,7 +1605,7 @@ async function importFile(file) {
 	if (incoming == null || failure != null) {
 		importing = false;
 		// an Importing… given meanwhile to an Import pressed again
-		$('toast').hidden = true;
+		endNotice(t('importing'));
 		if (failure != null)
 			await ask({title: t('importFailed'), body: [p(failure)], own: true, actions: [null, {key: 'ok', label: t('close'), cls: 'primary'}], cancel: 'ok'});
 		finished();
@@ -1317,7 +1628,7 @@ async function importFile(file) {
 		});
 	} catch (e) {
 		importing = false;
-		$('toast').hidden = true;
+		endNotice(t('importing'));
 		// not a passing notice: a write the network cut off may still have landed, so the way on is the same file
 		// again, which adds only what isn't here yet
 		await ask({title: t('importFailed'), body: [p(t('couldNotSave', e.message)), p(t('importAgainToFinish'))], own: true,
@@ -1355,14 +1666,17 @@ async function importFile(file) {
 				if (! listed.includes(a))
 					Vault.deleteAttachment(a.itemId, a.id).catch(() => {});
 		} catch (e) {
-			// written but not listed: not attached, as far as anyone can see
+			// written but not listed: not attached, as far as anyone can see. The files go as a given-up edit's do, once
+			// the listing can't land, rather than take up the user's space unseen
 			failed = failed.concat(written);
+			unsure.push(saveRecord(null, written, e.sentOver === undefined ? [] : [e.sentOver]));
+			readLanded();
 		}
 	}
 	importing = false;
 	vault = Vault.get();
 	render();
-	$('toast').hidden = true;
+	endNotice(t('importing'));
 	let tally = el('div', {class: 'tally'}, [
 		el('span', {text: t('tallyAdded')}), el('b', {text: String(result.added)}),
 		el('span', {text: t('tallySkipped')}), el('b', {text: String(result.skipped)}),
@@ -1469,7 +1783,7 @@ async function startExport() {
 			bytes = new TextEncoder().encode(Formats.bitwardenJson(now));
 			name = 'passwords-' + stamp + '.json';
 		}
-		$('toast').hidden = true;
+		endNotice(t('loading'));
 		let saved = await saveToPeergos(name, bytes);
 		if (saved == null)
 			return;
@@ -1567,8 +1881,10 @@ for (let id of ['exportButton', 'menuExport'])
 		else
 			startExport();
 	});
-// the editor is left first, as opening another item leaves it
-$('foldersButton').addEventListener('click', () => importing ? notice(t('importing'), true) : leaveEdit(() => manageFolders()));
+// the editor is left first, as opening another item leaves it; one change to the folders at a time, so one still being
+// written after the app was given back is waited for
+$('foldersButton').addEventListener('click', () => importing ? notice(t('importing'), true)
+	: foldersWaiting && ! saving ? notice(t('foldersSlow')) : leaveEdit(() => manageFolders()));
 $('moreButton').addEventListener('click', e => {
 	e.stopPropagation();
 	let open = $('moreMenu').hidden;
@@ -1622,10 +1938,9 @@ document.addEventListener('keydown', e => {
 window.addEventListener('popstate', async () => {
 	let keep = keepDialog;
 	keepDialog = false;
-	if (dialogOpen) {
-		if (keep)
-			return;
-		document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}));
+	if (dialogOpen || keep) {
+		if (! keep)
+			document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}));
 		// the step comes back only while an item or the editor is in sight: the app's own Back, as when an item
 		// deleted on another device closes under its dialog, leaves none behind
 		if (mode == 'edit' || $('app').className == 'show-detail')

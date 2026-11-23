@@ -12,9 +12,12 @@ const Types = (() => {
 	const LIMIT = {short: 687, long: 3695, uri: 7439, notes: 7000};
 
 	// kind: text, secret (hidden until shown, never searched), multiline, secretMultiline, select, month
-	// options for a select, written as they are stored; a value the list doesn't know is offered too
-	const CARD_BRANDS = ['Visa', 'Mastercard', 'Amex', 'Discover', 'Diners Club', 'JCB', 'Maestro', 'UnionPay', 'RuPay', 'Other'];
-	const TITLES = ['Mr', 'Mrs', 'Ms', 'Mx', 'Dr'];
+	// options for a select, {value, label}; a value the list doesn't know is offered too. As Bitwarden has them: the
+	// brands stored and shown as they are, but Other shown in the user's language; the titles stored as they are shown,
+	// in the user's language (where Mrs and Ms are one word, once)
+	const CARD_BRANDS = ['Visa', 'Mastercard', 'Amex', 'Discover', 'Diners Club', 'JCB', 'Maestro', 'UnionPay', 'RuPay']
+		.map(b => ({value: b, label: b})).concat([{value: 'Other', label: t('brandOther')}]);
+	const TITLES = [...new Set([t('titleMr'), t('titleMrs'), t('titleMs'), t('titleMx'), t('titleDr')])].map(v => ({value: v, label: v}));
 
 	const LIST = [
 		{type: 1, key: 'login', icon: 'key', fields: [
@@ -27,7 +30,7 @@ const Types = (() => {
 			{name: 'brand', kind: 'select', options: CARD_BRANDS, linked: 304},
 			{name: 'number', kind: 'secret', mono: true, linked: 305},
 			{name: 'expMonth', kind: 'month', linked: 301},
-			{name: 'expYear', kind: 'text', inputmode: 'numeric', placeholder: 'yyyy', linked: 302},
+			{name: 'expYear', kind: 'text', inputmode: 'numeric', placeholder: t('yearPlaceholder'), linked: 302},
 			{name: 'code', kind: 'secret', mono: true, linked: 303},
 		]},
 		{type: 4, key: 'identity', icon: 'id', fields: [

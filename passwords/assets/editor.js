@@ -133,6 +133,7 @@ const Editor = (() => {
 	// ------------------------------------------------------------ inputs
 
 	let shown = null;   // the draft the form on the page is for
+	let drawn = null;   // the host and actions it was drawn with
 
 	function input(attrs, onValue) {
 		let e = el('input', Object.assign({autocomplete: 'off', spellcheck: 'false'}, attrs));
@@ -245,7 +246,7 @@ const Editor = (() => {
 			return field(label, id, area, {wide: true});
 		}
 		if (f.kind == 'select') {
-			let options = [{value: '', label: '—'}].concat(f.options.map(o => ({value: o, label: o})));
+			let options = [{value: '', label: '—'}].concat(f.options);
 			return field(label, id, select(id, options, obj[f.name], set), {wide: f.wide});
 		}
 		if (f.kind == 'month') {
@@ -389,12 +390,15 @@ const Editor = (() => {
 
 	function folderSelect(draft, folders) {
 		let item = draft.item;
-		let all = folders.concat(draft.newFolders);
+		// one made in this edit that a try of it has stored by now (the edit reopened) is the vault's own
+		let all = folders.concat(draft.newFolders.filter(f => ! folders.some(x => x.id === f.id)));
 		let options = [{value: '', label: t('noFolder')}]
 			.concat(all.slice().sort((a, b) => a.name.localeCompare(b.name, locale)).map(f => ({value: String(f.id), label: f.name})))
 			.concat([{value: '*new', label: t('newFolder')}]);
 		let host = el('div');
-		let e = select('e-folder', options, item.folderId, async v => {
+		// a folder deleted on another device is no folder here, as in the list: the item keeps it until another is chosen
+		let current = () => all.some(f => String(f.id) === String(item.folderId)) ? String(item.folderId) : '';
+		let e = select('e-folder', options, current(), async v => {
 			if (v != '*new') {
 				// the folder's own id, which an import may have kept as a number
 				let f = all.find(x => String(x.id) === v);
@@ -403,7 +407,7 @@ const Editor = (() => {
 			}
 			let name = await askFolderName(all);
 			if (name == null) {
-				e.value = item.folderId == null ? '' : item.folderId;
+				e.value = current();
 				return;
 			}
 			let f = {id: crypto.randomUUID(), name: name};
@@ -440,6 +444,21 @@ const Editor = (() => {
 			}}],
 			cancel: 'cancel', focus: '#folderName'});
 		return key == 'ok' ? name : null;
+	}
+
+	// The name an edit kept as a copy beside its item goes by, one it can be told apart by: "Name (2)", or the first such
+	// number no item has (names: the vault's), as file managers number a copy; numbers read the same in any language.
+	// A name no item has is kept as it is.
+	function copyName(name, names) {
+		let key = n => n.trim().toLocaleLowerCase(locale);
+		let taken = new Set(names.filter(n => typeof n == 'string').map(key));
+		if (! taken.has(key(name)))
+			return name;
+		let base = name.trim().replace(/ \(\d+\)$/, '');
+		let n = 2;
+		while (taken.has(key(base + ' (' + n + ')')))
+			n++;
+		return base + ' (' + n + ')';
 	}
 
 	// ------------------------------------------------------------ the password generator
@@ -796,16 +815,57 @@ const Editor = (() => {
 			next.focus();
 	}
 
-	// Save turns while a picked file is read, and keeps the keyboard if it has it; while this draft's form is shown
+	// Save turns while a picked file is read, or while the edit's last save still waits for Peergos (pending), and keeps
+	// the keyboard if it has it; while this draft's form is shown
 	function saveTurns(host, draft) {
 		let save = shown === draft ? host.querySelector('#e-save') : null;
 		if (save)
-			busy(save, reading(draft) ? t('loading') : null, true);
+			busy(save, reading(draft) ? t('loading') : draft.pending ? t('saving') : null, true);
+	}
+
+	// A save answered after the editor was given back, the edit having gone on meanwhile: the edit carries on from what
+	// was saved (stored), so the next save neither undoes it, nor lists its files twice, nor deletes one stored still
+	// lists, and Cancel asks only about what has changed since. at: the draft's item when that save began; added and
+	// removed: the files it put up and took off. A copy kept beside the item goes on as the copy, under its name.
+	function carryOn(draft, stored, at, added, removed, folders) {
+		let copy = stored.id !== draft.item.id;
+		let name = at.name;
+		// the files stored lists, less those let go since
+		let still = new Set((draft.item.attachments || []).concat(draft.addedAttachments).map(a => a.id));
+		let gone = added.filter(a => ! draft.addedAttachments.includes(a));
+		// what the save made of the item besides the form: its id and dates, its earlier passwords, the copy's name and
+		// the files
+		let onto = (item, keep) => {
+			for (let k of ['id', 'creationDate', 'revisionDate', 'passwordHistory'])
+				if (k in stored)
+					item[k] = JSON.parse(JSON.stringify(stored[k]));
+				else
+					delete item[k];
+			if (item.name === name)
+				item.name = stored.name;
+			if (stored.attachments)
+				item.attachments = stored.attachments.filter(keep).map(a => Object.assign({}, a));
+			else
+				delete item.attachments;
+		};
+		onto(at, () => true);
+		onto(draft.item, a => still.has(a.id));
+		draft.removedAttachments = (copy ? [] : draft.removedAttachments.filter(a => ! removed.includes(a)))
+			.concat((stored.attachments || []).filter(a => gone.some(g => g.id === a.id)));
+		draft.addedAttachments = draft.addedAttachments.filter(a => ! added.includes(a));
+		draft.newFolders = draft.newFolders.filter(f => ! folders.some(x => x.id === f.id));
+		draft.before = JSON.parse(JSON.stringify(stored));
+		draft.isNew = false;
+		draft.original = stable(at);
+		// drawn again, for its rows to be the draft's own: Edit for New, the files where they now are
+		if (shown === draft && drawn)
+			redrawWhenFree(draft, () => render(drawn.host, draft, folders, drawn.actions));
 	}
 
 	// Draws the form for a draft into host. actions: {save, cancel, remove}; folders: the vault's folders.
 	function render(host, draft, folders, actions) {
 		shown = draft;
+		drawn = {host, actions};
 		host.onpaste = null;
 		let item = draft.item;
 		let ty = Types.of(item);
@@ -816,7 +876,7 @@ const Editor = (() => {
 			el('span', {class: 'type big'}, [svg(ty.icon)]),
 			el('div', {class: 'titles'}, [el('h2', {text: draft.isNew ? t('newOf', typeName) : t('editOf', typeName)})]),
 		]));
-		let form = el('form', {class: 'form', novalidate: true, onsubmit: e => {
+		let form = el('form', {class: 'form', id: 'e-form', novalidate: true, onsubmit: e => {
 			e.preventDefault();
 			actions.save();
 		}});
@@ -844,16 +904,20 @@ const Editor = (() => {
 		for (let pk of passkeys)
 			form.append(el('div', {class: 'field wide'}, [el('div', {class: 'notice'}, [svg('fingerprint'), el('span', {text: t('passkeyKept', pk.rpId || '')})])]));
 		form.append(el('div', {class: 'field wide'}, [el('span', {class: 'label', text: t('attachments')}), attachmentRows(draft, host, folders, actions)]));
+		// after the form rather than in its grid, so that it is at the bottom of the pane however short the item, as
+		// Bitwarden's is; Save is the form's all the same, Enter in a box included
 		let bar = el('div', {class: 'edit-actions'}, [
 			draft.isNew ? null : button(t('delete'), {icon: 'trash', cls: 'danger', focus: 'delete', onclick: actions.remove}),
 			el('span', {class: 'spacer'}),
 			button(t('cancel'), {focus: 'cancel', onclick: actions.cancel}),
-			el('button', {type: 'submit', class: 'primary', id: 'e-save', text: t('save')}),
+			el('button', {type: 'submit', form: 'e-form', class: 'primary', id: 'e-save', text: t('save')}),
 		]);
-		form.append(bar);
 		// the fields scroll clear of the bar held at the bottom, however many rows its buttons take (two, in some
-		// languages on a phone)
+		// languages on a phone), and the notice at the bottom of the screen stays above it (--bar), as its Reopen would
+		// take the taps meant for Save; the bar on the page, which may be a newer form's
 		let keepClear = new ResizeObserver(() => {
+			let now = document.querySelector('.edit-actions');
+			document.documentElement.style.setProperty('--bar', (now ? now.offsetHeight : 0) + 'px');
 			if (! bar.isConnected) {
 				keepClear.disconnect();
 				return;
@@ -861,7 +925,7 @@ const Editor = (() => {
 			host.style.scrollPaddingBottom = bar.offsetHeight + 8 + 'px';
 		});
 		keepClear.observe(bar);
-		inner.append(form);
+		inner.append(form, bar);
 		host.textContent = '';
 		host.append(inner);
 		saveTurns(host, draft);
@@ -885,5 +949,5 @@ const Editor = (() => {
 		return true;
 	}
 
-	return {start, isDirty, render, validate, askFolderName, reading, readingWhat};
+	return {start, isDirty, render, validate, askFolderName, reading, readingWhat, copyName, saveTurns, carryOn};
 })();
