@@ -914,5 +914,5 @@ const Formats = (() => {
 	}
 
 	return {parseCsv, crc32, readZip, writeZip, readBitwardenJson, readBitwardenZip, readCsvFile, fingerprint, addToVault, listAttachments,
-		bitwardenJson, bitwardenZip, storedCode, labelOf, readCodesList, codesList, codesLeftOut, bitwardenProblems, utf8, sameBytes};
+		bitwardenJson, bitwardenZip, storedCode, labelOf, readCodesList, codesList, codesLeftOut, bitwardenProblems, utf8, sameBytes, SHARED};
 })();

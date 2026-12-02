@@ -1493,6 +1493,7 @@ async function startImport() {
 	let body = [
 		choice('import', 'bitwarden', true, t('importBitwarden'), t('importBitwardenText')),
 		choice('import', 'csv', false, t('importCsv'), t('importCsvText')),
+		choice('import', 'kdbx', false, t('importKdbx'), t('importKdbxText')),
 		choice('import', 'codes', false, t('importCodes'), t('importCodesText')),
 		p(t('importOnlyAdds')),
 	];
@@ -1502,7 +1503,8 @@ async function startImport() {
 			importKind = chosen('import');
 			let input = $('fileInput');
 			input.value = '';
-			input.accept = importKind == 'csv' ? '.csv,text/csv' : importKind == 'codes' ? '.txt,text/plain' : '.json,.zip,application/json,application/zip';
+			input.accept = importKind == 'csv' ? '.csv,text/csv' : importKind == 'codes' ? '.txt,text/plain' : importKind == 'kdbx' ? '.kdbx'
+				: '.json,.zip,application/json,application/zip';
 			input.click();
 			return true;
 		}}], cancel: 'cancel'});
@@ -1515,6 +1517,13 @@ async function readImport(file) {
 			throw new Error(t('couldNotRead', file.name));
 		}),
 		new Promise((_, no) => setTimeout(() => no(new Error(t('couldNotRead', file.name))), patience))]);
+	// a KeePass database, by its first bytes, whichever kind was chosen for it
+	if (KeePass.isDb(new Uint8Array(buffer, 0, Math.min(12, buffer.byteLength)))) {
+		let db = await askKdbxKey(buffer);
+		return db && KeePass.read(db);
+	}
+	if (importKind == 'kdbx')
+		throw new Error(t('notKdbx'));
 	let head = new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength));
 	let isZip = head.length == 4 && head[0] == 0x50 && head[1] == 0x4b && head[2] == 3 && head[3] == 4;
 	if (isZip)
@@ -1587,6 +1596,77 @@ async function askFilePassword(doc) {
 		}}],
 		cancel: 'cancel', focus: '#filePassword'});
 	return key == 'import' ? text : null;
+}
+
+// The database's password, and its key file if it has one, asked for as KeePassXC asks for them. They are tried before
+// the dialog closes, so a wrong one can be typed again. Resolves with the opened database, or null if the user cancels.
+async function askKdbxKey(buffer) {
+	KeePass.check(new Uint8Array(buffer));
+	let box = el('input', {id: 'kdbxPassword', type: 'password', autocomplete: 'off'});
+	let message = el('p', {class: 'hint bad', hidden: true});
+	let say = text => {
+		message.textContent = text || '';
+		message.hidden = text == null;
+	};
+	box.addEventListener('keydown', e => {
+		if (e.key == 'Enter') {
+			e.preventDefault();
+			$('dialogActions').querySelector('[data-key="import"]').click();
+		}
+	});
+	let keyFile = null, keyRead = Promise.resolve();
+	let picker = el('input', {type: 'file', hidden: true, onchange: e => {
+		let file = e.target.files[0];
+		if (file)
+			keyRead = file.arrayBuffer().then(b => keyFile = {name: file.name, bytes: new Uint8Array(b)}, () => say(t('couldNotRead', file.name))).then(drawKey);
+	}});
+	let keyRow = el('div', {class: 'attachment'});
+	let drawKey = () => {
+		// the keyboard stays in the row drawn again, on its first button, as when a key file is chosen or removed
+		let had = keyRow.contains(document.activeElement);
+		keyRow.textContent = '';
+		keyRow.append(svg('key'), el('span', {class: 'text' + (keyFile ? '' : ' hint'), text: keyFile ? keyFile.name : t('keyFileIfAny')}));
+		if (keyFile)
+			keyRow.append(button(t('removeNamed', keyFile.name), {icon: 'trash', iconOnly: true, cls: 'quiet', onclick: () => {
+				keyFile = null;
+				drawKey();
+			}}));
+		keyRow.append(button(t('chooseFile'), {cls: 'small', onclick: () => {
+			picker.value = '';
+			picker.click();
+		}}));
+		if (had && document.hasFocus())
+			keyRow.querySelector('button').focus();
+	};
+	drawKey();
+	let db = null;
+	let key = await ask({title: t('kdbxTitle'), body: [p(t('kdbxText')),
+			el('div', {class: 'field'}, [el('label', {class: 'label', for: 'kdbxPassword', text: t('f_login_password')}), box]),
+			el('div', {class: 'field'}, [el('span', {class: 'label', text: t('keyFile')}), keyRow, picker, message])],
+		actions: [null, {key: 'cancel', label: t('cancel')}, {key: 'import', label: t('import'), cls: 'primary', check: async () => {
+			// the key takes a moment to make, longer on a phone; a key file still being read is waited for first
+			let go = $('dialogActions').querySelector('[data-key="import"]');
+			busy(go, t('importing'));
+			await keyRead;
+			say(null);
+			try {
+				db = await KeePass.open(buffer, box.value, keyFile && keyFile.bytes);
+				if (db == null)
+					say(t('kdbxWrongKey'));
+			} catch (e) {
+				db = null;
+				say(e.message);
+			} finally {
+				busy(go, null);
+			}
+			if (db == null && document.hasFocus()) {
+				box.focus();
+				box.select();
+			}
+			return db != null;
+		}}],
+		cancel: 'cancel', focus: '#kdbxPassword'});
+	return key == 'import' ? db : null;
 }
 
 async function importFile(file) {
@@ -1710,6 +1790,10 @@ async function importFile(file) {
 		if (incoming.droppedNames.length > 0)
 			body.push(namesList(incoming.droppedNames));
 	}
+	if (incoming.recycled)
+		body.push(p(t('kdbxRecycled', incoming.recycled)));
+	if (incoming.lost)
+		body.push(p(t('kdbxLost', incoming.lost)));
 	await ask({title: t('importDone'), body: body, own: true, actions: [null, {key: 'ok', label: t('close'), cls: 'primary'}], cancel: 'ok'});
 	// the first import's Import, which opened it, has gone with the first-run screen
 	focusInSight();
@@ -1724,6 +1808,8 @@ async function startExport() {
 		: choice('export', 'json', true, t('exportJson'), t('exportJsonText'))];
 	if (withFiles)
 		body.push(choice('export', 'zip', false, t('exportZip'), t('exportZipText')));
+	let notInKdbx = KeePass.leftOut(vault).length;
+	body.push(choice('export', 'kdbx', false, t('exportKdbx'), t('exportKdbxText') + (notInKdbx ? ' ' + t('kdbxLeavesOut', notInKdbx) : '')));
 	if (Formats.codesList(vault) != '') {
 		let left = Formats.codesLeftOut(vault).length;
 		body.push(choice('export', 'codes', false, t('exportCodes'), t('exportCodesText') + (left ? ' ' + t('codesLeftOut', left) : '')));
@@ -1746,6 +1832,10 @@ async function startExport() {
 	if (steamForKeePassXC > 0)
 		body.push(el('div', {class: 'note-box'}, [p(t('keepassSteam', steamForKeePassXC))]));
 	body.push(el('div', {class: 'warn-box'}, [svg('alert'), el('span', {text: t('exportWarning')})]));
+	// what is said about Bitwarden's .json, and that the file isn't encrypted, isn't so of a .kdbx
+	let aboutJson = body.filter(e => e.matches('.note-box, .warn-box'));
+	for (let input of body.map(e => e.querySelector('input[name="export"]')).filter(Boolean))
+		input.addEventListener('change', () => aboutJson.forEach(e => e.hidden = chosen('export') == 'kdbx'));
 	body.push(p(t('exportWhere')));
 	let kind = null;
 	let key = await ask({title: t('export'), body: body, actions: [null, {key: 'cancel', label: t('cancel')},
@@ -1759,6 +1849,9 @@ async function startExport() {
 		notice(t('exportFailed', t('offline')));
 		return;
 	}
+	let password = kind == 'kdbx' ? await askNewKdbxPassword() : null;
+	if (kind == 'kdbx' && password == null)
+		return;
 	let stamp = fileStamp();
 	try {
 		// the vault as it is now, with what another device saved since it was read
@@ -1776,6 +1869,11 @@ async function startExport() {
 			bytes = zip.bytes;
 			skipped = zip.skipped;
 			name = 'passwords-' + stamp + '.zip';
+		} else if (kind == 'kdbx') {
+			let db = await KeePass.write(now, password, Vault.readAttachment);
+			bytes = db.bytes;
+			skipped = db.skipped;
+			name = 'passwords-' + stamp + '.kdbx';
 		} else if (kind == 'codes') {
 			bytes = new TextEncoder().encode(Formats.codesList(now));
 			name = 'passwords-codes-' + stamp + '.txt';
@@ -1792,12 +1890,39 @@ async function startExport() {
 			return;
 		}
 		// which files the .zip is without, by name: each can be saved on its own from its item, or the export tried again
-		await ask({title: t('savedFile', saved), own: true, body: [p(t('exportSkipped', skipped.length)),
+		await ask({title: t('savedFile', saved), own: true, body: [p(t(kind == 'kdbx' ? 'kdbxSkipped' : 'exportSkipped', skipped.length)),
 				namesList(skipped.map(s => t('fileOfItem', s.fileName, itemName(s.item))))],
 			actions: [null, {key: 'ok', label: t('close'), cls: 'primary'}], cancel: 'ok'});
 	} catch (e) {
 		notice(t('exportFailed', e.message));
 	}
+}
+
+// The password a .kdbx is locked with, typed twice as KeePassXC asks for a new one. Null if the user cancels.
+async function askNewKdbxPassword() {
+	let box = el('input', {id: 'kdbxNew', type: 'password', autocomplete: 'new-password'});
+	let again = el('input', {id: 'kdbxAgain', type: 'password', autocomplete: 'new-password'});
+	let message = el('p', {class: 'hint bad', hidden: true});
+	for (let input of [box, again])
+		input.addEventListener('keydown', e => {
+			if (e.key == 'Enter') {
+				e.preventDefault();
+				$('dialogActions').querySelector('[data-key="save"]').click();
+			}
+		});
+	let key = await ask({title: t('kdbxExportTitle'), body: [p(t('kdbxExportText')),
+			el('div', {class: 'field'}, [el('label', {class: 'label', for: 'kdbxNew', text: t('f_login_password')}), box]),
+			el('div', {class: 'field'}, [el('label', {class: 'label', for: 'kdbxAgain', text: t('confirmPassword')}), again, message])],
+		actions: [null, {key: 'cancel', label: t('cancel')}, {key: 'save', label: t('saveToPeergos'), cls: 'primary', check: () => {
+			let problem = box.value == '' ? t('required') : box.value != again.value ? t('passwordsDiffer') : null;
+			message.textContent = problem || '';
+			message.hidden = problem == null;
+			if (problem && document.hasFocus())
+				(box.value == '' ? box : again).focus();
+			return problem == null;
+		}}],
+		cancel: 'cancel', focus: '#kdbxNew'});
+	return key == 'save' ? box.value : null;
 }
 
 // ------------------------------------------------------------ wiring
