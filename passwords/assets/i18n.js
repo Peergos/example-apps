@@ -208,7 +208,7 @@ const STRINGS = {
 
 		importBitwarden: 'Bitwarden export (.json or .zip)',
 		importBitwardenText: 'Everything Bitwarden exports, with attachments from a .zip. This app’s own exports too.',
-		importCsv: 'CSV from Bitwarden or KeePassXC',
+		importCsv: 'CSV from Bitwarden, KeePassXC or Firefox',
 		importCsvText: 'Names, usernames, passwords, websites, notes and authenticator keys.',
 		importCodes: 'One-time code list (.txt)',
 		importCodesText: 'otpauth:// links, one a line, as Aegis and other authenticator apps export them.',
@@ -243,7 +243,7 @@ const STRINGS = {
 		zipMethod: 'This .zip uses a kind of compression ({0}) this app can’t read.',
 		zipDamaged: '{0} in this .zip is damaged.',
 		csvEmpty: 'This CSV file is empty.',
-		csvUnknown: 'This CSV doesn’t have the columns of a Bitwarden or KeePassXC export.',
+		csvUnknown: 'This CSV doesn’t have the columns of a Bitwarden, KeePassXC or Firefox export.',
 
 		exportJson: 'Everything (Bitwarden .json)',
 		exportJsonText: 'For Bitwarden, KeePassXC, or a backup of this app.',
@@ -483,7 +483,7 @@ const STRINGS = {
 
 		importBitwarden: 'Bitwarden-Export (.json oder .zip)',
 		importBitwardenText: 'Alles, was Bitwarden exportiert, mit Anhängen aus einer .zip-Datei. Auch die Exporte dieser App.',
-		importCsv: 'CSV aus Bitwarden oder KeePassXC',
+		importCsv: 'CSV aus Bitwarden, KeePassXC oder Firefox',
 		importCsvText: 'Namen, Benutzernamen, Passwörter, Websites, Notizen und Authentifizierungsschlüssel.',
 		importCodes: 'Liste mit Einmalcodes (.txt)',
 		importCodesText: 'otpauth://-Links, einer pro Zeile, wie Aegis und andere Authentifizierungs-Apps sie exportieren.',
@@ -518,7 +518,7 @@ const STRINGS = {
 		zipMethod: 'Diese .zip-Datei verwendet eine Komprimierungsart ({0}), die diese App nicht lesen kann.',
 		zipDamaged: '{0} in dieser .zip-Datei ist beschädigt.',
 		csvEmpty: 'Diese CSV-Datei ist leer.',
-		csvUnknown: 'Diese CSV-Datei hat nicht die Spalten eines Bitwarden- oder KeePassXC-Exports.',
+		csvUnknown: 'Diese CSV-Datei hat nicht die Spalten eines Bitwarden-, KeePassXC- oder Firefox-Exports.',
 
 		exportJson: 'Alles (Bitwarden .json)',
 		exportJsonText: 'Für Bitwarden, KeePassXC oder als Sicherung dieser App.',
@@ -758,7 +758,7 @@ const STRINGS = {
 
 		importBitwarden: 'Εξαγωγή Bitwarden (.json ή .zip)',
 		importBitwardenText: 'Ό,τι εξάγει το Bitwarden, με τα συνημμένα από ένα .zip. Και οι εξαγωγές αυτής της εφαρμογής.',
-		importCsv: 'CSV από το Bitwarden ή το KeePassXC',
+		importCsv: 'CSV από το Bitwarden, το KeePassXC ή το Firefox',
 		importCsvText: 'Ονόματα, ονόματα χρήστη, κωδικοί πρόσβασης, ιστότοποι, σημειώσεις και κλειδιά ελέγχου ταυτότητας.',
 		importCodes: 'Λίστα κωδικών μίας χρήσης (.txt)',
 		importCodesText: 'Σύνδεσμοι otpauth://, ένας ανά γραμμή, όπως τους εξάγουν το Aegis και άλλες εφαρμογές ελέγχου ταυτότητας.',
@@ -793,7 +793,7 @@ const STRINGS = {
 		zipMethod: 'Αυτό το .zip χρησιμοποιεί ένα είδος συμπίεσης ({0}) που αυτή η εφαρμογή δεν μπορεί να διαβάσει.',
 		zipDamaged: 'Το {0} σε αυτό το .zip είναι κατεστραμμένο.',
 		csvEmpty: 'Αυτό το αρχείο CSV είναι κενό.',
-		csvUnknown: 'Αυτό το CSV δεν έχει τις στήλες μιας εξαγωγής Bitwarden ή KeePassXC.',
+		csvUnknown: 'Αυτό το CSV δεν έχει τις στήλες μιας εξαγωγής Bitwarden, KeePassXC ή Firefox.',
 
 		exportJson: 'Όλα (Bitwarden .json)',
 		exportJsonText: 'Για το Bitwarden, το KeePassXC ή ως αντίγραφο ασφαλείας αυτής της εφαρμογής.',
@@ -1033,7 +1033,7 @@ const STRINGS = {
 
 		importBitwarden: 'Exportación de Bitwarden (.json o .zip)',
 		importBitwardenText: 'Todo lo que exporta Bitwarden, con los adjuntos de un .zip. También las exportaciones de esta aplicación.',
-		importCsv: 'CSV de Bitwarden o KeePassXC',
+		importCsv: 'CSV de Bitwarden, KeePassXC o Firefox',
 		importCsvText: 'Nombres, nombres de usuario, contraseñas, sitios web, notas y claves de autenticador.',
 		importCodes: 'Lista de códigos de un solo uso (.txt)',
 		importCodesText: 'Enlaces otpauth://, uno por línea, tal como los exportan Aegis y otras aplicaciones de autenticador.',
@@ -1068,7 +1068,7 @@ const STRINGS = {
 		zipMethod: 'Este .zip usa un tipo de compresión ({0}) que esta aplicación no puede leer.',
 		zipDamaged: '{0} en este .zip está dañado.',
 		csvEmpty: 'Este archivo CSV está vacío.',
-		csvUnknown: 'Este CSV no tiene las columnas de una exportación de Bitwarden o KeePassXC.',
+		csvUnknown: 'Este CSV no tiene las columnas de una exportación de Bitwarden, KeePassXC o Firefox.',
 
 		exportJson: 'Todo (Bitwarden .json)',
 		exportJsonText: 'Para Bitwarden, KeePassXC o como copia de seguridad de esta aplicación.',
@@ -1308,7 +1308,7 @@ const STRINGS = {
 
 		importBitwarden: 'Export Bitwarden (.json ou .zip)',
 		importBitwardenText: 'Tout ce que Bitwarden exporte, avec les pièces jointes d’un .zip. Les exports de cette application aussi.',
-		importCsv: 'CSV de Bitwarden ou KeePassXC',
+		importCsv: 'CSV de Bitwarden, KeePassXC ou Firefox',
 		importCsvText: 'Noms, noms d’utilisateur, mots de passe, sites Web, notes et clés d’authentification.',
 		importCodes: 'Liste de codes à usage unique (.txt)',
 		importCodesText: 'Liens otpauth://, un par ligne, tels qu’Aegis et d’autres applications d’authentification les exportent.',
@@ -1343,7 +1343,7 @@ const STRINGS = {
 		zipMethod: 'Ce .zip utilise un type de compression ({0}) que cette application ne sait pas lire.',
 		zipDamaged: 'Dans ce .zip, {0} est endommagé.',
 		csvEmpty: 'Ce fichier CSV est vide.',
-		csvUnknown: 'Ce CSV n’a pas les colonnes d’un export Bitwarden ou KeePassXC.',
+		csvUnknown: 'Ce CSV n’a pas les colonnes d’un export Bitwarden, KeePassXC ou Firefox.',
 
 		exportJson: 'Tout (.json Bitwarden)',
 		exportJsonText: 'Pour Bitwarden, KeePassXC ou une sauvegarde de cette application.',
@@ -1583,7 +1583,7 @@ const STRINGS = {
 
 		importBitwarden: 'Esportazione di Bitwarden (.json o .zip)',
 		importBitwardenText: 'Tutto ciò che Bitwarden esporta, con gli allegati da un .zip. Anche le esportazioni di questa app.',
-		importCsv: 'CSV da Bitwarden o KeePassXC',
+		importCsv: 'CSV da Bitwarden, KeePassXC o Firefox',
 		importCsvText: 'Nomi, nomi utente, password, siti Web, note e chiavi di autenticazione.',
 		importCodes: 'Elenco di codici monouso (.txt)',
 		importCodesText: 'Link otpauth://, uno per riga, come li esportano Aegis e altre app di autenticazione.',
@@ -1618,7 +1618,7 @@ const STRINGS = {
 		zipMethod: 'Questo .zip usa un tipo di compressione ({0}) che questa app non sa leggere.',
 		zipDamaged: 'In questo .zip, {0} è danneggiato.',
 		csvEmpty: 'Questo file CSV è vuoto.',
-		csvUnknown: 'Questo CSV non ha le colonne di un’esportazione di Bitwarden o KeePassXC.',
+		csvUnknown: 'Questo CSV non ha le colonne di un’esportazione di Bitwarden, KeePassXC o Firefox.',
 
 		exportJson: 'Tutto (.json di Bitwarden)',
 		exportJsonText: 'Per Bitwarden, KeePassXC o un backup di questa app.',
@@ -1858,7 +1858,7 @@ const STRINGS = {
 
 		importBitwarden: 'Bitwarden 내보내기 파일 (.json 또는 .zip)',
 		importBitwardenText: 'Bitwarden에서 내보내는 모든 항목을 가져오며, .zip이면 첨부 파일도 가져옵니다. 이 앱에서 내보낸 파일도 가져올 수 있습니다.',
-		importCsv: 'Bitwarden 또는 KeePassXC의 CSV',
+		importCsv: 'Bitwarden, KeePassXC 또는 Firefox의 CSV',
 		importCsvText: '이름, 사용자 이름, 비밀번호, 웹사이트, 메모, 인증 키를 가져옵니다.',
 		importCodes: '일회용 코드 목록 (.txt)',
 		importCodesText: 'Aegis 등 인증 앱에서 내보내는 것처럼 한 줄에 하나씩 적힌 otpauth:// 링크입니다.',
@@ -1893,7 +1893,7 @@ const STRINGS = {
 		zipMethod: '이 .zip은 이 앱에서 읽을 수 없는 압축 방식({0})을 사용합니다.',
 		zipDamaged: '이 .zip 안의 {0}이(가) 손상되었습니다.',
 		csvEmpty: '이 CSV 파일은 비어 있습니다.',
-		csvUnknown: '이 CSV에는 Bitwarden 또는 KeePassXC 내보내기 파일의 열이 없습니다.',
+		csvUnknown: '이 CSV에는 Bitwarden, KeePassXC 또는 Firefox 내보내기 파일의 열이 없습니다.',
 
 		exportJson: '전체 (Bitwarden .json)',
 		exportJsonText: 'Bitwarden이나 KeePassXC로 옮기거나 이 앱의 백업으로 쓸 수 있습니다.',
@@ -2133,7 +2133,7 @@ const STRINGS = {
 
 		importBitwarden: 'Bitwarden-export (.json of .zip)',
 		importBitwardenText: 'Alles wat Bitwarden exporteert, met bijlagen uit een .zip. Ook de exports van deze app zelf.',
-		importCsv: 'CSV uit Bitwarden of KeePassXC',
+		importCsv: 'CSV uit Bitwarden, KeePassXC of Firefox',
 		importCsvText: 'Namen, gebruikersnamen, wachtwoorden, websites, notities en authenticatiesleutels.',
 		importCodes: 'Lijst met eenmalige codes (.txt)',
 		importCodesText: 'otpauth://-links, één per regel, zoals Aegis en andere authenticator-apps ze exporteren.',
@@ -2168,7 +2168,7 @@ const STRINGS = {
 		zipMethod: 'Deze .zip gebruikt een soort compressie ({0}) die deze app niet kan lezen.',
 		zipDamaged: '{0} in deze .zip is beschadigd.',
 		csvEmpty: 'Dit CSV-bestand is leeg.',
-		csvUnknown: 'Deze CSV heeft niet de kolommen van een export uit Bitwarden of KeePassXC.',
+		csvUnknown: 'Deze CSV heeft niet de kolommen van een export uit Bitwarden, KeePassXC of Firefox.',
 
 		exportJson: 'Alles (.json van Bitwarden)',
 		exportJsonText: 'Voor Bitwarden, KeePassXC of een back-up van deze app.',
@@ -2408,7 +2408,7 @@ const STRINGS = {
 
 		importBitwarden: 'Eksport z Bitwarden (.json lub .zip)',
 		importBitwardenText: 'Wszystko, co eksportuje Bitwarden, z załącznikami z pliku .zip. Również eksporty z tej aplikacji.',
-		importCsv: 'CSV z Bitwarden lub KeePassXC',
+		importCsv: 'CSV z Bitwarden, KeePassXC lub Firefoksa',
 		importCsvText: 'Nazwy, nazwy użytkowników, hasła, strony internetowe, notatki i klucze uwierzytelniające.',
 		importCodes: 'Lista kodów jednorazowych (.txt)',
 		importCodesText: 'Linki otpauth://, jeden w wierszu, tak jak eksportują je Aegis i inne aplikacje uwierzytelniające.',
@@ -2443,7 +2443,7 @@ const STRINGS = {
 		zipMethod: 'Ten plik .zip używa metody kompresji ({0}), której ta aplikacja nie potrafi odczytać.',
 		zipDamaged: 'Plik {0} w tym archiwum .zip jest uszkodzony.',
 		csvEmpty: 'Ten plik CSV jest pusty.',
-		csvUnknown: 'Ten plik CSV nie ma kolumn eksportu z Bitwarden ani KeePassXC.',
+		csvUnknown: 'Ten plik CSV nie ma kolumn eksportu z Bitwarden, KeePassXC ani Firefoksa.',
 
 		exportJson: 'Wszystko (Bitwarden .json)',
 		exportJsonText: 'Dla Bitwarden, KeePassXC lub jako kopia zapasowa tej aplikacji.',
@@ -2683,7 +2683,7 @@ const STRINGS = {
 
 		importBitwarden: 'Bitwarden 导出文件（.json 或 .zip）',
 		importBitwardenText: 'Bitwarden 导出的全部内容，.zip 中的附件也会一并导入。也支持此应用自己的导出文件。',
-		importCsv: '来自 Bitwarden 或 KeePassXC 的 CSV',
+		importCsv: '来自 Bitwarden、KeePassXC 或 Firefox 的 CSV',
 		importCsvText: '名称、用户名、密码、网站、备注和身份验证器密钥。',
 		importCodes: '一次性验证码列表（.txt）',
 		importCodesText: 'otpauth:// 链接，每行一个，与 Aegis 等身份验证器应用导出的格式相同。',
@@ -2718,7 +2718,7 @@ const STRINGS = {
 		zipMethod: '此 .zip 使用了此应用无法读取的压缩方式（{0}）。',
 		zipDamaged: '此 .zip 中的 {0} 已损坏。',
 		csvEmpty: '此 CSV 文件为空。',
-		csvUnknown: '此 CSV 不包含 Bitwarden 或 KeePassXC 导出文件的列。',
+		csvUnknown: '此 CSV 不包含 Bitwarden、KeePassXC 或 Firefox 导出文件的列。',
 
 		exportJson: '全部内容（Bitwarden .json）',
 		exportJsonText: '适用于 Bitwarden、KeePassXC，或作为此应用的备份。',
