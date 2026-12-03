@@ -1,5 +1,5 @@
 // Reading and writing the files other password managers use: CSV (RFC 4180), zip archives and, below, Bitwarden's
-// JSON and the CSV columns of Bitwarden and KeePassXC.
+// JSON and the CSV columns of Bitwarden, KeePassXC and Firefox.
 'use strict';
 
 const Formats = (() => {
@@ -372,7 +372,7 @@ const Formats = (() => {
 		}
 	}
 
-	// ------------------------------------------------------------ CSV from Bitwarden or KeePassXC
+	// ------------------------------------------------------------ CSV from Bitwarden, KeePassXC or Firefox
 
 	function rowsToObjects(rows) {
 		let header = rows[0].map(h => h.trim());
@@ -463,6 +463,31 @@ const Formats = (() => {
 		});
 	}
 
+	// Firefox's Export Passwords (LoginExport.sys.mjs), read as Bitwarden's importer reads it (firefox-csv-importer.ts): a
+	// login named after its site, less a leading www., and Firefox's own sign-in to its account left out. Of its times, in
+	// ms since 1970, the creation and the last password change are the item's own two dates.
+	function firefoxCsvItems(objects) {
+		let now = new Date().toISOString();
+		let time = ms => {
+			let d = /^\d+$/.test(ms || '') ? new Date(Number(ms)) : null;
+			return d && ! isNaN(d.getTime()) ? d.toISOString() : null;
+		};
+		return objects.filter(o => o.url !== 'chrome://FirefoxAccounts').map(o => {
+			let url = (o.url || '').trim(), host = '';
+			try {
+				host = new URL(url).hostname.replace(/^www\./, '');
+			} catch (e) {}
+			let item = csvItem(1, host, now);
+			setIf(item.login, 'username', o.username);
+			setIf(item.login, 'password', o.password);
+			if (url)
+				item.login.uris.push({uri: url});
+			item.creationDate = time(o.timeCreated) || now;
+			item.revisionDate = time(o.timePasswordChanged) || now;
+			return item;
+		});
+	}
+
 	function readCsvFile(text) {
 		let rows = parseCsv(text);
 		if (rows.length == 0)
@@ -473,6 +498,8 @@ const Formats = (() => {
 		incoming.extraCells = rows.slice(1).filter(r => r.slice(header.length).some(c => c != null && c !== '')).length;
 		if (header.includes('Title') && header.includes('Password') && header.includes('Group'))
 			incoming.items = keepassCsvItems(rowsToObjects(rows));
+		else if (['url', 'username', 'password', 'httpRealm', 'formActionOrigin'].every(h => header.includes(h)))
+			incoming.items = firefoxCsvItems(rowsToObjects(rows));
 		// Bitwarden's own CSVs always have type and notes; a browser's, LastPass' or NordPass' (name, url, password, note
 		// or extra, NordPass' with a type) would lose its websites and notes here, so it isn't taken for one
 		else if (header.includes('name') && (header.includes('login_password') || header.includes('type') && header.includes('notes')))
@@ -887,5 +914,5 @@ const Formats = (() => {
 	}
 
 	return {parseCsv, crc32, readZip, writeZip, readBitwardenJson, readBitwardenZip, readCsvFile, fingerprint, addToVault, listAttachments,
-		bitwardenJson, bitwardenZip, storedCode, labelOf, readCodesList, codesList, codesLeftOut, bitwardenProblems, utf8, sameBytes};
+		bitwardenJson, bitwardenZip, storedCode, labelOf, readCodesList, codesList, codesLeftOut, bitwardenProblems, utf8, sameBytes, SHARED};
 })();
