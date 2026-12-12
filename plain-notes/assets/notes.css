@@ -156,10 +156,10 @@ mark { color: inherit; background: var(--pg-tint-warn); border-radius: 2px; }
 	.panes { --list: 280px; }
 }
 .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
-/* the sidebar's edge, which drags its width: on its line, and a little wider than it, to be caught */
-.side-handle { position: absolute; top: 0; bottom: 0; left: calc(var(--side) - 4px); z-index: 2; width: 7px;
+/* the sidebar's edge, which drags its width: from its line into the list, clear of the sidebar's scrollbar */
+.side-handle { position: absolute; top: 0; bottom: 0; left: calc(var(--side) - 1px); z-index: 2; width: 7px;
 	cursor: col-resize; touch-action: none; }
-.side-handle::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 3px; transition: background-color .12s; }
+.side-handle::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 3px; transition: background-color .12s; }
 .side-handle:focus-visible { outline: none; }
 .side-handle:focus-visible::after, .resizing .side-handle::after { background: var(--green-500); }
 @media (hover: hover) {

@@ -47,6 +47,7 @@ let shown = {note: null, loaded: false};  // the note whose text the fields hold
 let draftTimer = null;
 let session = 0;        // counts the folders used, so what was under way for one stops once another is
 let openFolders = new Set();  // the folders open in the tree: for as long as the app is open
+let writes = 0;         // counts the changes made to the folder, so a listing that crossed one is taken again
 
 class UserError extends Error {}
 
@@ -139,8 +140,9 @@ async function listFolder(dir, g) {
 		rich = typeof entries[0] == 'object';
 	let named = e => typeof e == 'object' ? e : {name: e};
 	return {
-		files: listing.files.map(named).filter(f => f.name.length > EXT.length && f.name.toLowerCase().endsWith(EXT)),
-		// a folder named with a dot first is hidden, as a note's file can't be
+		// a name with a dot first, or a backslash, is one the folder API doesn't reach: hidden, as such a folder is
+		files: listing.files.map(named).filter(f => f.name.length > EXT.length && f.name.toLowerCase().endsWith(EXT)
+			&& ! f.name.startsWith('.') && ! f.name.includes('\\')),
 		subs: listing.subFolders.map(named).filter(f => ! f.name.startsWith('.')),
 	};
 }
@@ -157,26 +159,39 @@ async function readFile(path, g) {
 	return (await expect(await fetch(inFolder(path, g)), 200)).text();
 }
 
-async function writeFile(path, text, g) {
-	await expect(await fetch(inFolder(path, g), {method: 'PUT', body: text}), 200, 201);
+// a file's bytes as they are, for a copy: read as text, a byte that isn't UTF-8 would be changed
+async function readBytes(path, g) {
+	return (await expect(await fetch(inFolder(path, g)), 200)).blob();
+}
+
+async function change(url, init, ...statuses) {
+	try {
+		return await expect(await fetch(url, init), ...statuses);
+	} finally {
+		writes++;
+	}
+}
+
+async function writeFile(path, body, g) {
+	await change(inFolder(path, g), {method: 'PUT', body: body}, 200, 201);
 }
 
 async function deleteFile(path, g) {
-	await expect(await fetch(inFolder(path, g), {method: 'DELETE'}), 204);
+	await change(inFolder(path, g), {method: 'DELETE'}, 204);
 }
 
 // a real rename keeps the file, and with it whatever it is shared with
 async function renameFile(path, newName, g) {
-	await expect(await fetch(inFolder(path, g) + '?action=rename', {method: 'POST', body: newName}), 201);
+	await change(inFolder(path, g) + '?action=rename', {method: 'POST', body: newName}, 201);
 }
 
 // Peergos asks the user, as Drive does, whether people keep access to a moved file that is shared
 async function moveFile(path, from, to, toDir) {
-	await expect(await fetch(inFolder(path, from) + '?action=move', {method: 'POST', body: to.grantId + '/' + toDir}), 201);
+	await change(inFolder(path, from) + '?action=move', {method: 'POST', body: to.grantId + '/' + toDir}, 201);
 }
 
 async function makeFolder(path) {
-	await expect(await fetch(inFolder(path) + '?type=directory', {method: 'POST'}), 201);
+	await change(inFolder(path) + '?type=directory', {method: 'POST'}, 201);
 }
 
 // ------------------------------------------------------------------ notes
@@ -188,12 +203,13 @@ function titleOf(name) {
 function listedNote(file, dir) {
 	let title = titleOf(file.name);
 	return {dir: dir, name: file.name, savedTitle: title, title: title, savedBody: '', body: '', raw: null, eol: '\n',
-		loaded: false, loading: null, modified: file.modified ? new Date(file.modified) : null, size: file.size};
+		loaded: false, loading: null, modified: file.modified ? new Date(file.modified) : null, stamp: file.modified || null,
+		size: file.size};
 }
 
 function newNote(dir, title) {
 	return {dir: dir, name: null, savedTitle: '', title: title || '', savedBody: '', body: '', raw: '', eol: '\n',
-		loaded: true, loading: null, modified: null, size: 0};
+		loaded: true, loading: null, modified: null, stamp: null, size: 0};
 }
 
 function isDirty(n) {
@@ -340,9 +356,13 @@ function foldersHome() {
 // Lists a folder: its notes, read again when next opened if changed elsewhere, and the folders in it. One gone is
 // dropped, and what was in it, but not a note with edits, which a save puts back.
 async function loadFolder(dir) {
+	let at = session, mark = writes;
 	let listed = await listFolder(dir);
-	// gone while it was listed: the folder it is in was listed after it
-	if (! folders.has(dir))
+	// a change made meanwhile may be in it or not: it is taken again, once
+	if (writes != mark && at == session && folders.has(dir))
+		listed = await listFolder(dir);
+	// gone while it was listed - the folder it is in was listed after it - or another folder is used now
+	if (at != session || ! folders.has(dir))
 		return;
 	let byName = new Map(notes.filter(n => n.dir == dir && n.name != null).map(n => [n.name, n]));
 	let kept = notes.filter(n => n.dir != dir || n.name == null);
@@ -353,13 +373,14 @@ async function loadFolder(dir) {
 			kept.push(listedNote(f, dir));
 			continue;
 		}
-		let modified = f.modified ? new Date(f.modified) : null;
-		// changed elsewhere since it was read: read it again when it is next opened, unless it is being edited
-		if (! isDirty(n) && modified != null && n.modified != null && modified.getTime() != n.modified.getTime()) {
+		// changed elsewhere since it was read: read it again, unless it is being edited. One just saved here has no time
+		// from the server yet, and takes this one
+		if (! isDirty(n) && f.modified && n.stamp != null && f.modified != n.stamp) {
 			n.loaded = false;
 			n.raw = null;
 		}
-		n.modified = modified || n.modified;
+		n.stamp = f.modified || null;
+		n.modified = f.modified ? new Date(f.modified) : n.modified;
 		n.size = f.size;
 		kept.push(n);
 	}
@@ -381,6 +402,9 @@ async function loadFolder(dir) {
 	while (! folders.has(here))
 		here = parentOf(here);
 	sortNotes();
+	// the note open, changed elsewhere, is read again and shown
+	if (current != null && ! current.loaded && current.name != null)
+		loadBody(current).then(() => render(), () => {});
 }
 
 // listed if it hasn't been; one not known, or gone, isn't
@@ -483,18 +507,23 @@ function clearDraft() {
 	store(KEYS.draft, null);
 }
 
-async function offerDraft() {
+// The draft kept for this folder, and the folder its note is in, listed: one gone since, and the note with it, gives a
+// new note in the folder itself
+async function findDraft() {
 	let draft = null;
 	try { draft = JSON.parse(stored(KEYS.draft)); } catch (e) {}
 	if (draft == null || typeof draft != 'object' || draft.grantId != grant.grantId || readOnly())
-		return;
+		return null;
 	let file = typeof draft.name == 'string' ? draft.name : null;
 	let dir = file != null ? parentOf(file) : typeof draft.dir == 'string' ? draft.dir : '';
-	// a folder gone since, and the note with it, comes back as a new note in the folder itself
 	if (! await reach(dir)) {
 		dir = '';
 		file = null;
 	}
+	return {draft: draft, dir: dir, file: file};
+}
+
+async function offerDraft({draft, dir, file}) {
 	let n = file == null ? null : notes.find(m => m.dir == dir && m.name == baseOf(file));
 	let title = file == null ? String(draft.title || '').trim() : titleOf(baseOf(file));
 	let choice = await ask({
@@ -669,6 +698,7 @@ async function save() {
 		n.savedBody = typed.body;
 		n.loaded = true;
 		n.modified = new Date();
+		n.stamp = null;
 		n.size = new TextEncoder().encode(text).length;
 		afterSave(n, typed);
 		return true;
@@ -694,7 +724,10 @@ function askConflict(n, typed) {
 
 // keep both: this version goes beside the other, which is read again when opened
 async function saveBeside(n, typed, text) {
-	let title = freeTitle(titleToSave(n, typed.title), takenIn(n.dir));
+	// a PUT replaces what is there, and the other device may have made a note of the name since the folder was listed
+	let taken = takenIn(n.dir), title;
+	while (await exists(join(n.dir, (title = freeTitle(titleToSave(n, typed.title), taken)) + EXT)))
+		taken.add((title + EXT).toLowerCase());
 	await writeFile(join(n.dir, title + EXT), text);
 	let theirs = listedNote({name: n.name, modified: new Date().toISOString(), size: null}, n.dir);
 	notes.push(theirs);
@@ -703,6 +736,7 @@ async function saveBeside(n, typed, text) {
 	n.raw = text;
 	n.savedBody = typed.body;
 	n.modified = new Date();
+	n.stamp = null;
 	afterSave(n, typed);
 	return true;
 }
@@ -764,6 +798,24 @@ async function askDelete(n) {
 	render();
 }
 
+// The name a note moves under: its own, or the first "title (n)" free in the folder it goes to - and in the one it is
+// in, where it is renamed before it moves.
+function moveName(n, to) {
+	return freeTitle(n.savedTitle, new Set([...takenIn(to), ...takenIn(n.dir, n)])) + EXT;
+}
+
+// a note's file under a new name: the title shown follows, unless it is being typed in
+function takeName(n, name) {
+	let title = titleOf(name);
+	if (n.title == n.savedTitle) {
+		n.title = title;
+		if (current == n)
+			$('title').value = title;
+	}
+	n.name = name;
+	n.savedTitle = title;
+}
+
 // A saved note into another folder of the tree, as "title (2)" there if its title is taken. Only with its edits saved:
 // what moves is the file, and the file doesn't have them.
 async function askMove(n) {
@@ -790,7 +842,7 @@ async function askMove(n) {
 		ready: buttons => choices.addEventListener('change', e => {
 			to = e.target.value;
 			buttons.move.disabled = false;
-			let free = freeTitle(n.savedTitle, takenIn(to));
+			let free = titleOf(moveName(n, to));
 			renamed.hidden = free == n.savedTitle;
 			renamed.textContent = t('moveRenamed', n.savedTitle, folderLabel(to), free);
 		})});
@@ -802,27 +854,32 @@ async function askMove(n) {
 	try {
 		// what is in the folder now, so the note goes beside one with its title, never over it
 		await listAgain(to);
-		let name = freeTitle(n.savedTitle, takenIn(to)) + EXT;
+		let name = moveName(n, to);
 		if (rich) {
-			// renamed in the folder it is in, then moved: the file itself goes, shares and all
-			if (name != n.name) {
+			// renamed in the folder it is in, then moved: the file itself goes, shares and all. Not moved, it has its own
+			// name back
+			let own = n.name;
+			if (name != own) {
 				await renameFile(fileOf(n), name);
-				n.name = name;
-				n.savedTitle = n.title = titleOf(name);
+				takeName(n, name);
 			}
-			await moveFile(fileOf(n), grant, grant, to);
+			try {
+				await moveFile(fileOf(n), grant, grant, to);
+			} catch (e) {
+				if (n.name != own)
+					await renameFile(fileOf(n), own).then(() => takeName(n, own), () => {});
+				throw e;
+			}
 		} else {
 			// copied, then removed - only once the copy is there, so a failure leaves a duplicate, not a loss
 			if (await exists(join(to, name)))
 				throw new UserError(t('alreadyInFolder', name));
-			await writeFile(join(to, name), await readFile(fileOf(n)));
+			await writeFile(join(to, name), await readBytes(fileOf(n)));
 			await deleteFile(fileOf(n));
 		}
 		n.dir = to;
-		n.name = name;
-		n.savedTitle = n.title = titleOf(name);
-		if (current == n)
-			$('title').value = n.title;
+		n.stamp = null;
+		takeName(n, name);
 		notice(t('movedTo', n.savedTitle, folderLabel(to)));
 	} catch (e) {
 		notice(e instanceof UserError ? e.message : t('couldNotMove', n.savedTitle, e.message));
@@ -919,6 +976,8 @@ async function useGrant(g) {
 			showUnreachable();
 		return;
 	}
+	// found before the folders are shown, so its question comes before anything can be typed
+	let draft = await findDraft();
 	if (at != session)
 		return;
 	showApp();
@@ -926,7 +985,8 @@ async function useGrant(g) {
 	render();
 	walkFolders();
 	readInBackground();
-	await offerDraft();
+	if (draft != null)
+		await offerDraft(draft);
 }
 
 async function chooseFolder() {
@@ -1035,7 +1095,7 @@ async function moveAll(from, to, saved, plan) {
 				await moveFile(name, from, to, '');
 			} else {
 				// copied, then removed - only once the copy is there, so a failure leaves a duplicate, not a loss
-				await writeFile(name, await readFile(n.name, from), to);
+				await writeFile(name, await readBytes(n.name, from), to);
 				await deleteFile(n.name, from);
 			}
 			moved++;
@@ -1082,9 +1142,18 @@ window.addEventListener('popstate', () => {
 		ownBack = false;
 		return;
 	}
-	if (! phone.matches || grant == null || ! $('setup').hidden)
+	if (! phone.matches || grant == null)
 		return;
 	let view = $('app').className.substring(5);
+	// the screen to choose another folder goes as its Cancel does, and the screen under it keeps its step
+	if (! $('setup').hidden) {
+		if ($('setup').dataset.mode == 'change') {
+			showApp();
+			render();
+			stepTo(view);
+		}
+		return;
+	}
 	// a dialog or a menu closes as Cancel and Escape do, and the screen under it keeps its step
 	if (! $('dialog').hidden || MENUS.some(([b, m]) => ! $(m).hidden)) {
 		if (! $('dialog').hidden)
@@ -1360,6 +1429,8 @@ function renderListSoon() {
 			if (grant != null) {
 				renderSide();
 				renderList();
+				// the note open, if it has just been read, takes its text
+				renderEditor();
 			}
 		}, 250);
 	}
@@ -1664,7 +1735,8 @@ $('sideHandle').addEventListener('pointerdown', e => {
 	document.documentElement.classList.add('resizing');
 });
 $('sideHandle').addEventListener('pointermove', e => {
-	if (sideDrag == null)
+	// a click that wobbles a pixel is still a click, and leaves the width kept as it was
+	if (sideDrag == null || sideDrag.to == null && Math.abs(e.clientX - sideDrag.x) < 3)
 		return;
 	sideDrag.to = sideAt(sideDrag.from + e.clientX - sideDrag.x);
 	drawSide(sideDrag.to.rail, sideDrag.to.width);
@@ -1675,10 +1747,14 @@ $('sideHandle').addEventListener('pointercancel', () => endSideDrag(false));
 $('sideHandle').addEventListener('lostpointercapture', () => endSideDrag(true));
 $('sideHandle').addEventListener('dblclick', () => setRail(! isRail()));
 $('sideHandle').addEventListener('keydown', e => {
+	// Alt+Left is the browser's Back, and the other modified keys are the browser's too
+	if (e.altKey || e.ctrlKey || e.metaKey)
+		return;
 	let rail = isRail(), width = sideWidth();
-	if (e.key == 'Enter')
-		setRail(! rail);
-	else if (e.key == 'ArrowLeft') {
+	if (e.key == 'Enter') {
+		if (! e.repeat)
+			setRail(! rail);
+	} else if (e.key == 'ArrowLeft') {
 		if (! rail)
 			setSide(false, Math.max(SIDE_MIN, width - SIDE_STEP));
 	} else if (e.key == 'ArrowRight')
