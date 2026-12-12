@@ -29,8 +29,8 @@ let deleting = new Set();
 let foldersWaiting = false;
 const collator = new Intl.Collator(locale, {sensitivity: 'base', numeric: true});
 
-// How the app is laid out on this device: the list's order, the sidebar folded or not and its sections folded. Not in
-// the vault, which every device shares, and nothing about what the vault holds: no names, no ids. Kept where the
+// How the app is laid out on this device: the list's order, the sidebar's width, folded or not and its sections folded.
+// Not in the vault, which every device shares, and nothing about what the vault holds: no names, no ids. Kept where the
 // browser allows it; where it doesn't, for as long as the app is open.
 const Layout = (() => {
 	const KEY = 'passwords-layout';
@@ -2372,15 +2372,47 @@ function closeMenu() {
 }
 
 // Below 1100 px the sidebar folds to a rail of icons, so the item keeps its room; its button folds and unfolds it, and
-// what was chosen is kept for screens as wide
+// what was chosen is kept for screens as wide. Its edge drags it wider or narrower, as KeePassXC's and Bitwarden's do,
+// and the width is kept for every screen, drawn no wider than leaves the item its room there.
 const roomy = window.matchMedia('(min-width: 1100px)');
+const SIDE_MIN = 180, SIDE_MAX = 400, SIDE_STEP = 16, ITEM_ROOM = 360;
 
-function applyRail() {
-	let rail = Layout.get(roomy.matches ? 'railWide' : 'railNarrow', ! roomy.matches);
+function sideStyle(name) {
+	return parseFloat(getComputedStyle($('panes')).getPropertyValue(name));
+}
+
+// as wide as leaves the item its room, but never narrower than the default, which the narrowest screens give it less
+function sideMax() {
+	return Math.max(sideStyle('--side-preset'), Math.min(SIDE_MAX, window.innerWidth - sideStyle('--list') - ITEM_ROOM));
+}
+
+// the width kept, as it can be drawn here; one that isn't a width (0, garbled) is the default, not a hidden sidebar
+function sideWidth() {
+	let w = Layout.get('sideWidth', 0);
+	if (! (Number.isFinite(w) && w > 0))
+		w = sideStyle('--side-preset');
+	return Math.round(Math.min(sideMax(), Math.max(SIDE_MIN, w)));
+}
+
+function isRail() {
+	return Layout.get(roomy.matches ? 'railWide' : 'railNarrow', ! roomy.matches);
+}
+
+function drawSide(rail, width) {
 	$('panes').classList.toggle('railed', rail);
+	$('panes').style.setProperty('--side-width', width + 'px');
 	let label = t(rail ? 'showSidebar' : 'hideSidebar');
 	$('sidebarButton').setAttribute('aria-label', label);
 	$('sidebarButton').title = label;
+	// a WAI-ARIA window splitter: where it is, from folded to the rail to as wide as it may be
+	let handle = $('sideHandle');
+	handle.setAttribute('aria-valuemin', sideStyle('--rail'));
+	handle.setAttribute('aria-valuemax', sideMax());
+	handle.setAttribute('aria-valuenow', rail ? sideStyle('--rail') : width);
+}
+
+function applyRail() {
+	drawSide(isRail(), sideWidth());
 }
 
 function setRail(rail) {
@@ -2388,8 +2420,75 @@ function setRail(rail) {
 	applyRail();
 }
 
+function setSide(rail, width) {
+	if (! rail)
+		Layout.set('sideWidth', width);
+	setRail(rail);
+}
+
 roomy.addEventListener('change', applyRail);
+window.addEventListener('resize', applyRail);
 $('sidebarButton').addEventListener('click', () => setRail(! $('panes').classList.contains('railed')));
+
+// The edge: dragged, it follows the pointer, and let go less than halfway from the rail to the narrowest the sidebar
+// is, it folds; a double click, or Enter, folds and unfolds it. The arrow keys move it, and Home and End take it to
+// the narrowest and the widest, as WAI-ARIA's window splitter.
+let sideDrag = null;
+
+function sideAt(width) {
+	if (width < (sideStyle('--rail') + SIDE_MIN) / 2)
+		return {rail: true, width: sideWidth()};
+	return {rail: false, width: Math.round(Math.min(sideMax(), Math.max(SIDE_MIN, width)))};
+}
+
+function endSideDrag(keep) {
+	if (sideDrag == null)
+		return;
+	let to = sideDrag.to;
+	sideDrag = null;
+	document.documentElement.classList.remove('resizing');
+	if (keep && to != null)
+		setSide(to.rail, to.width);
+	else
+		applyRail();
+}
+
+$('sideHandle').addEventListener('pointerdown', e => {
+	if (e.button != 0)
+		return;
+	e.preventDefault();
+	$('sideHandle').setPointerCapture(e.pointerId);
+	sideDrag = {x: e.clientX, from: $('nav').getBoundingClientRect().width, to: null};
+	document.documentElement.classList.add('resizing');
+});
+$('sideHandle').addEventListener('pointermove', e => {
+	if (sideDrag == null)
+		return;
+	sideDrag.to = sideAt(sideDrag.from + e.clientX - sideDrag.x);
+	drawSide(sideDrag.to.rail, sideDrag.to.width);
+});
+$('sideHandle').addEventListener('pointerup', () => endSideDrag(true));
+$('sideHandle').addEventListener('pointercancel', () => endSideDrag(false));
+// let go where the page didn't see it, the window left say: kept as drawn, and the pointer no longer resizing
+$('sideHandle').addEventListener('lostpointercapture', () => endSideDrag(true));
+$('sideHandle').addEventListener('dblclick', () => setRail(! isRail()));
+$('sideHandle').addEventListener('keydown', e => {
+	let rail = isRail(), width = sideWidth();
+	if (e.key == 'Enter')
+		setRail(! rail);
+	else if (e.key == 'ArrowLeft') {
+		if (! rail)
+			setSide(false, Math.max(SIDE_MIN, width - SIDE_STEP));
+	} else if (e.key == 'ArrowRight')
+		setSide(false, rail ? SIDE_MIN : Math.min(sideMax(), width + SIDE_STEP));
+	else if (e.key == 'Home')
+		setSide(false, SIDE_MIN);
+	else if (e.key == 'End')
+		setSide(false, sideMax());
+	else
+		return;
+	e.preventDefault();
+});
 
 // the list is drawn again once typing pauses, not at every key
 let searchTimer = null;
