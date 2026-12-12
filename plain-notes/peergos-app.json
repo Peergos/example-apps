@@ -1,7 +1,7 @@
 {
     "displayName": "Plain Notes",
     "description": "Plain text notes, kept as .txt files in a folder of your Drive",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "author": "peergos",
     "launchable": true,
     "folderAction": false,

@@ -25,23 +25,60 @@
 	</section>
 
 	<div id="panes" class="panes" hidden>
-		<section id="list" class="pane list" aria-label="Notes" data-i18n-aria="notes">
-			<div class="pane-head">
-				<h2 data-i18n="notes">Notes</h2>
-				<button type="button" class="primary icon" id="newButton" aria-label="New note" title="New note" data-i18n-label="newNote">
-					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+		<nav id="side" class="pane side" aria-label="Folders" data-i18n-aria="folders">
+			<div class="side-head">
+				<h2 class="side-label" data-i18n="folders">Folders</h2>
+				<button type="button" class="quiet icon" id="newFolderButton" aria-label="New folder" title="New folder" data-i18n-label="newFolder">
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/><path d="M12 11v5M9.5 13.5h5"/></svg>
+				</button>
+				<button type="button" class="quiet icon" id="railButton" aria-controls="side">
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
 				</button>
 			</div>
-			<div class="search"><input id="search" type="search" placeholder="Search" aria-label="Search notes" data-i18n-placeholder="search" data-i18n-aria="searchNotes"></div>
-			<p id="readOnly" class="read-only" data-i18n="readOnly" hidden>Read only: Peergos let this app read the folder but not change it.</p>
-			<ul id="notes" class="notes"></ul>
-			<div class="folder">
+			<ul id="tree" class="tree" role="tree" aria-label="Folders" data-i18n-aria="folders"></ul>
+			<div class="side-foot">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
 				<button type="button" id="folderPath" class="folder-path" aria-expanded="false"></button>
 				<button type="button" class="quiet icon" id="changeFolder" aria-label="Change folder" title="Change folder" data-i18n-label="changeFolder">
 					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M8.5 11h7M13.5 9l2 2-2 2M15.5 15h-7M10.5 13l-2 2 2 2"/></svg>
 				</button>
 			</div>
+		</nav>
+		<div id="sideHandle" class="side-handle" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="side" aria-label="Resize the sidebar" data-i18n-aria="resizeSidebar"></div>
+
+		<section id="list" class="pane list" aria-labelledby="listTitle">
+			<div class="list-head">
+				<button type="button" class="quiet icon back" id="listBack" aria-label="Back to folders" title="Back to folders" data-i18n-label="backToFolders">
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+				</button>
+				<h2 id="listTitle"></h2>
+				<button type="button" class="primary wide-only" id="newButton">
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span data-i18n="newNote">New note</span>
+				</button>
+				<div class="menu-wrap phone-only">
+					<button type="button" class="quiet icon" id="folderButton" aria-haspopup="menu" aria-expanded="false" aria-controls="folderMenu" aria-label="Folder actions" title="Folder actions" data-i18n-label="folderActions">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5h.01M12 12h.01M12 19h.01"/></svg>
+					</button>
+					<div id="folderMenu" class="menu" role="menu" hidden>
+						<button type="button" role="menuitem" id="menuNewFolder" data-i18n="newFolderInside">New folder inside</button>
+						<button type="button" role="menuitem" id="menuChangeFolder" data-i18n="changeFolder">Change folder</button>
+					</div>
+				</div>
+			</div>
+			<div class="list-tools">
+				<span id="listCount" class="count"></span>
+				<select id="sort" aria-label="Sort" data-i18n-aria="sort">
+					<option value="changed" data-i18n="sortChanged">Recently changed</option>
+					<option value="name" data-i18n="sortName">By name</option>
+				</select>
+			</div>
+			<div class="search">
+				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.2-4.2"/></svg>
+				<input id="search" type="search" placeholder="Search or make a note" aria-label="Search or make a note" data-i18n-placeholder="searchOrMake" data-i18n-aria="searchOrMake" aria-controls="notes" autocomplete="off" enterkeyhint="go">
+				<kbd class="wide-only" aria-hidden="true">Ctrl K</kbd>
+			</div>
+			<p id="readOnly" class="read-only" data-i18n="readOnly" hidden>Read only: Peergos let this app read the folder but not change it.</p>
+			<ul id="notes" class="notes"></ul>
 		</section>
 
 		<main id="detail" class="pane detail">
@@ -51,28 +88,38 @@
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
 					</button>
 					<span id="status" class="status" role="status"></span>
-					<button type="button" class="danger icon" id="deleteButton" aria-label="Delete note" title="Delete note" data-i18n-label="deleteNote">
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 12.5h9L17.5 7M10 11v5M14 11v5"/></svg>
-					</button>
-					<button type="button" class="primary icon" id="saveButton" aria-label="Save" title="Save (Ctrl+S)" data-i18n-aria="save" data-i18n-title="saveShortcut">
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h10l3 3v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></svg>
-					</button>
-				</div>
-				<div class="content">
-					<div>
-						<label class="label" for="title" data-i18n="title">Title</label>
-						<input id="title" class="title" type="text" placeholder="Name this note" data-i18n-placeholder="titlePlaceholder" aria-describedby="titleHint" autocomplete="off" spellcheck="true">
-						<p id="titleHint" class="hint"></p>
-					</div>
-					<div>
-						<div class="label-row">
-							<label class="label" for="body" data-i18n="note">Note</label>
-							<button type="button" class="quiet icon toggle" id="wrapButton" aria-label="Wrap lines" title="Wrap lines" data-i18n-label="wrapLines" aria-pressed="true">
-								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h13a3 3 0 0 1 0 6h-4"/><path d="M15 16l-2 2 2 2"/><path d="M4 18h5"/></svg>
+					<button type="button" class="primary" id="saveButton" title="Save (Ctrl+S)" data-i18n="save" data-i18n-title="saveShortcut">Save</button>
+					<div class="menu-wrap">
+						<button type="button" class="quiet icon" id="moreButton" aria-haspopup="menu" aria-expanded="false" aria-controls="noteMenu" aria-label="More for this note" title="More for this note" data-i18n-label="moreForNote">
+							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5h.01M12 12h.01M12 19h.01"/></svg>
+						</button>
+						<div id="noteMenu" class="menu note-menu" role="menu" hidden>
+							<div class="menu-file">
+								<span class="label" data-i18n="file">File</span>
+								<span id="menuFileName"></span>
+								<span id="menuFilePath" class="muted"></span>
+							</div>
+							<button type="button" role="menuitem" id="menuMove">
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/><path d="M9 13.5h6M12.5 11l2.5 2.5-2.5 2.5"/></svg><span data-i18n="moveToFolder">Move to folder…</span>
+							</button>
+							<button type="button" role="menuitemcheckbox" id="menuWrap" aria-checked="true">
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h13a3 3 0 0 1 0 6h-4"/><path d="M15 16l-2 2 2 2"/><path d="M4 18h5"/></svg><span data-i18n="wrapLines">Wrap lines</span><span class="switch" aria-hidden="true"></span>
+							</button>
+							<button type="button" role="menuitem" id="menuDelete" class="danger">
+								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 12.5h9L17.5 7M10 11v5M14 11v5"/></svg><span data-i18n="deleteNoteMenu">Delete note…</span>
 							</button>
 						</div>
-						<textarea id="body" class="body" placeholder="Write your note…" data-i18n-placeholder="bodyPlaceholder" spellcheck="true"></textarea>
 					</div>
+				</div>
+				<div class="content">
+					<textarea id="title" class="title" rows="1" placeholder="Name this note" aria-label="Title" data-i18n-placeholder="titlePlaceholder" data-i18n-aria="title" autocomplete="off" spellcheck="true" enterkeyhint="next"></textarea>
+					<p id="titleProblem" class="hint bad" hidden></p>
+					<div id="syncWarn" class="warn" hidden>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 2.8 19.5h18.4z"/><path d="M12 10v4.5M12 17.2h.01"/></svg>
+						<span id="syncWarnText"></span>
+						<button type="button" class="small" id="syncFix"></button>
+					</div>
+					<textarea id="body" class="body" placeholder="Write your note…" aria-label="Note" data-i18n-placeholder="bodyPlaceholder" data-i18n-aria="note" spellcheck="true"></textarea>
 				</div>
 			</div>
 			<div id="noNote" class="empty-box" hidden>
@@ -81,6 +128,10 @@
 			</div>
 		</main>
 	</div>
+
+	<button type="button" class="primary fab" id="fabNew">
+		<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span data-i18n="newNote">New note</span>
+	</button>
 
 	<div id="toast" class="toast" role="status" hidden></div>
 
