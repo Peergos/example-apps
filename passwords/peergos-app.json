@@ -1,6 +1,6 @@
 {
     "displayName": "Passwords",
-    "description": "Passwords, one-time codes, cards and notes in your Peergos storage; imports and exports Bitwarden",
+    "description": "Passwords, one-time codes, cards and notes in folders; imports and exports Bitwarden and KeePass",
     "version": "1.2.0",
     "author": "peergos",
     "launchable": true,
