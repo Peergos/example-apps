@@ -10,8 +10,9 @@ let mode = 'view';          // or 'edit'
 let draft = null;           // the copy being edited
 let shownDraft = null;      // the draft the form was last drawn for
 let revealed = new Set();   // the secrets of the open item that are showing
-let filterType = 'all';
-let filterFolder = 'all';
+// what the list shows, as the sidebar picks it: all, favourites, codes, type:<type>, other, folder:<id>, none (no
+// folder) or c:<collection id>
+let nav = 'all';
 let query = '';
 let saving = false;
 let importing = false;
@@ -27,6 +28,35 @@ let deleting = new Set();
 // a change to the folders still being written
 let foldersWaiting = false;
 const collator = new Intl.Collator(locale, {sensitivity: 'base', numeric: true});
+
+// How the app is laid out on this device: the list's order, the sidebar folded or not and its sections folded. Not in
+// the vault, which every device shares, and nothing about what the vault holds: no names, no ids. Kept where the
+// browser allows it; where it doesn't, for as long as the app is open.
+const Layout = (() => {
+	const KEY = 'passwords-layout';
+	let kept = {};
+	try {
+		let read = JSON.parse(localStorage.getItem(KEY));
+		if (read != null && typeof read == 'object' && ! Array.isArray(read))
+			kept = read;
+	} catch (e) {}
+	return {
+		// one kept that isn't of the kind asked for, garbled say, is as none
+		get: (key, otherwise) => {
+			let v = kept[key];
+			let fits = otherwise === undefined || (Array.isArray(otherwise) ? Array.isArray(v) : typeof v == typeof otherwise);
+			return v !== undefined && fits ? v : otherwise;
+		},
+		set: (key, value) => {
+			kept[key] = value;
+			try {
+				localStorage.setItem(KEY, JSON.stringify(kept));
+			} catch (e) {}
+		},
+	};
+})();
+// the folders open in the tree, by id: for as long as the app is open
+let openFolders = new Set();
 
 // ------------------------------------------------------------ what the list shows
 
@@ -89,24 +119,108 @@ function searchText(item) {
 	return parts.filter(hasValue).join('\n').toLocaleLowerCase(locale);
 }
 
-function folderName(id) {
-	let f = vault.folders.find(x => x.id == id);
-	return f ? f.name : null;
+// a login's one-time code, if it has one this app can read
+function codeOf(item) {
+	let d = typeData(item);
+	return Types.of(item).key == 'login' && hasValue(d.totp) ? Totp.parse(d.totp) : null;
+}
+
+// whether an item is in what the sidebar picked; folders is the ids of the folders there are, as text
+function inNav(item, pick, folders) {
+	if (pick == 'favourites')
+		return !! item.favorite;
+	if (pick == 'codes')
+		return codeOf(item) != null;
+	if (pick == 'other')
+		return Types.of(item).key == 'unknown';
+	// an item whose folder was deleted on another device has none, as in the editor
+	if (pick == 'none')
+		return item.folderId == null || ! folders.has(String(item.folderId));
+	if (pick.startsWith('type:'))
+		return Types.of(item).key != 'unknown' && String(item.type) == pick.substring(5);
+	// the folder's own id, which an import may have kept as a number
+	if (pick.startsWith('folder:'))
+		return item.folderId != null && String(item.folderId) == pick.substring(7);
+	if (pick.startsWith('c:'))
+		return (item.collectionIds || []).some(c => String(c) == pick.substring(2));
+	return true;
+}
+
+function folderIds() {
+	return new Set(vault.folders.filter(f => f != null).map(f => String(f.id)));
 }
 
 function shownItems() {
 	let q = query.trim().toLocaleLowerCase(locale);
-	return vault.items.filter(item => {
-		if (filterType == 'favourites' ? ! item.favorite
-			: filterType == 'other' ? Types.of(item).key != 'unknown'
-			: filterType != 'all' && String(item.type) != filterType)
-			return false;
-		if (filterFolder == 'none' ? item.folderId != null && folderName(item.folderId) != null
-			: filterFolder.startsWith('c:') ? ! (item.collectionIds || []).includes(filterFolder.substring(2))
-			: filterFolder != 'all' && item.folderId != filterFolder)
-			return false;
-		return ! q || searchText(item).includes(q);
-	}).sort((a, b) => collator.compare(itemName(a), itemName(b)));
+	let folders = folderIds();
+	let byName = (a, b) => collator.compare(itemName(a), itemName(b));
+	// the latest change first, as Bitwarden and KeePassXC order by date; one with no date last
+	let changed = item => Date.parse(item.revisionDate) || 0;
+	return vault.items.filter(item => inNav(item, nav, folders) && (! q || searchText(item).includes(q)))
+		.sort(Layout.get('sort') == 'changed' ? (a, b) => changed(b) - changed(a) || byName(a, b) : byName);
+}
+
+// The folders as a tree, read from the slashes in their names as Bitwarden nests them: "Work/Clients" is in "Work".
+// One whose parent isn't there goes in the nearest folder that is, under the rest of its name ("Old/Contracts" in
+// "Work" for "Work/Old/Contracts"), or at the top under its whole name. Only the names are stored, as they always were.
+// Of the vault shown, or of folders read again to be written.
+function folderTree(folders = vault.folders) {
+	let name = f => f.name == null ? '' : String(f.name);
+	let sorted = folders.filter(f => f != null && typeof f == 'object').sort((a, b) => collator.compare(name(a), name(b)));
+	let byName = new Map();
+	for (let f of sorted)
+		if (! byName.has(name(f)))
+			byName.set(name(f), f);
+	let nodes = new Map(sorted.map(f => [f, {folder: f, name: name(f), label: name(f), parent: null, children: []}]));
+	for (let node of nodes.values())
+		for (let at = node.name.lastIndexOf('/'); at > 0; at = node.name.lastIndexOf('/', at - 1)) {
+			let parent = byName.get(node.name.substring(0, at));
+			let rest = node.name.substring(at + 1);
+			if (parent && rest.trim() != '') {
+				node.parent = nodes.get(parent);
+				node.label = rest;
+				break;
+			}
+		}
+	let top = [], byId = new Map();
+	for (let node of nodes.values()) {
+		(node.parent ? node.parent.children : top).push(node);
+		if (! byId.has(String(node.folder.id)))
+			byId.set(String(node.folder.id), node);
+	}
+	let order = list => {
+		list.sort((a, b) => collator.compare(a.label, b.label));
+		list.forEach(n => order(n.children));
+	};
+	order(top);
+	return {top, of: id => byId.get(String(id)) || null};
+}
+
+// a folder's place: the folders it is in, then its own name
+function folderPath(node) {
+	let path = [];
+	for (let n = node; n != null; n = n.parent)
+		path.unshift(n.label);
+	return path;
+}
+
+// how many items each sidebar entry holds, counted in one pass over the vault
+function navCounts() {
+	let counts = new Map();
+	let add = key => counts.set(key, (counts.get(key) || 0) + 1);
+	let folders = folderIds();
+	for (let item of vault.items) {
+		add('all');
+		if (item.favorite)
+			add('favourites');
+		if (codeOf(item) != null)
+			add('codes');
+		add(Types.of(item).key == 'unknown' ? 'other' : 'type:' + item.type);
+		add(item.folderId != null && folders.has(String(item.folderId)) ? 'folder:' + item.folderId : 'none');
+		for (let c of new Set((item.collectionIds || []).map(String)))
+			add('c:' + c);
+	}
+	return counts;
 }
 
 // the row's Copy: a login's password, the one thing reached for most, or for a login that holds only a one-time
@@ -115,47 +229,114 @@ function quickCopy(item) {
 	let d = typeData(item);
 	if (Types.of(item).key != 'login')
 		return null;
+	let code = codeOf(item);
+	let copyCode = code == null ? null
+		: {label: t('copyCodeOf', itemName(item)), run: async () => copyText((await Totp.code(code, Date.now())).code, t('oneTimeCode'))};
+	// in the list of one-time codes, the code
+	if (nav == 'codes' && copyCode)
+		return copyCode;
 	if (hasValue(d.password))
 		return {label: t('copyPasswordOf', itemName(item)), run: () => copyText(d.password, t('f_login_password'))};
-	let code = hasValue(d.totp) ? Totp.parse(d.totp) : null;
-	if (code != null)
-		return {label: t('copyCodeOf', itemName(item)), run: async () => copyText((await Totp.code(code, Date.now())).code, t('oneTimeCode'))};
-	return null;
+	return copyCode;
 }
 
 // ------------------------------------------------------------ rendering
 
+// On a phone the app is three screens, home (the sidebar), a list and an item; wider, they are side by side
 function setView(view) {
-	$('app').className = view == 'detail' ? 'show-detail' : 'show-list';
+	$('app').className = 'show-' + view;
 }
 
-// On a phone the list and the item are two screens. The Peergos Android app, like a phone's browser, takes its back
-// button to the web view's history, and closes the app when there is none: so an item opened on a phone is a step in
-// that history, and Back returns to the list, asking first in an editor with changes.
+// On a phone a list opened from home and an item opened are screens of their own. The Peergos Android app, like a
+// phone's browser, takes its back button to the web view's history, and closes the app when there is none: so each is
+// a step in that history, and Back goes back a screen, asking first in an editor with changes. A list's step holds
+// what it lists, so Back from a folder opened in another goes back to that one.
 const phone = window.matchMedia('(max-width: 760px)');
+// where the open item was opened from, where Back takes a phone: home (a favourite there) or the list
+let itemFrom = 'list';
 
 function openStep() {
 	if (phone.matches && ! (history.state && history.state.passwordsItem))
 		history.pushState({passwordsItem: true}, '');
 }
 
-// an item opened on a wide screen gets its step when the screen narrows, as a phone turned upright does
+function showDetail() {
+	if ($('app').className != 'show-detail')
+		itemFrom = phone.matches && $('app').className == 'show-home' ? 'home' : 'list';
+	setView('detail');
+}
+
+// a wide screen narrowed to a phone's, as a tablet turned upright: an item open gets its step, and Back from it goes
+// home; otherwise home shows, or the list a phone's step was left on. The sidebar, the list and the item are drawn for
+// the screen they are on now.
 phone.addEventListener('change', () => {
-	if ($('app').className == 'show-detail')
+	let s = history.state || {};
+	if (phone.matches && $('app').className == 'show-detail') {
+		if (! s.passwordsItem)
+			itemFrom = s.passwordsList != null ? 'list' : 'home';
 		openStep();
+	} else if (phone.matches) {
+		setView(s.passwordsList != null ? 'list' : 'home');
+		if (s.passwordsList == null)
+			nav = 'all';
+	}
+	if (vault != null)
+		render();
 });
 
-// back to the list from the app's own back button, Escape, a delete or a new item left: the step goes with it. The
-// caller draws what has changed, so a long list is drawn once. A dialog up when the step goes, such as an import's
-// after a delete, or Import's own once a new item is left for it, came after, as did an edit reopened in a new item's
-// place: with keep, it isn't answered as Back
+// back from the item, by the app's own back button, Escape, a delete or a new item left: to where it was opened from
+// on a phone, and the step goes with it. The caller draws what has changed, so a long list is drawn once. A dialog up
+// when the step goes, such as an import's after a delete, or Import's own once a new item is left for it, came after,
+// as did an edit reopened in a new item's place: with keep, it isn't answered as Back
 let keepDialog = false;
 function toList(keep) {
-	setView('list');
+	setView(phone.matches ? itemFrom : 'list');
 	if (history.state && history.state.passwordsItem) {
 		keepDialog = !! keep;
 		history.back();
 	}
+}
+
+// home on a phone: the sidebar, with nothing picked in it and nothing searched for
+function showHome() {
+	setView('home');
+	nav = 'all';
+	if (query != '') {
+		query = '';
+		$('search').value = '';
+	}
+	renderNav();
+	renderList();
+	focusInSight();
+}
+
+// what a sidebar entry holds, in the list: on a phone a screen of its own, a step in the history. A folder picked
+// shows where it is: the folders it is in open in the tree.
+function navTo(pick) {
+	nav = pick;
+	if (pick.startsWith('folder:'))
+		for (let n = (folderTree().of(pick.substring(7)) || {}).parent; n != null; n = n.parent)
+			openFolders.add(String(n.folder.id));
+	if (phone.matches) {
+		history.pushState({passwordsList: pick}, '');
+		setView('list');
+	}
+	$('items').scrollTop = 0;
+	renderNav();
+	renderList();
+	if (phone.matches)
+		focusInSight();
+}
+
+// a pick whose folder or collection is gone, deleted on another device, say: the list shows everything instead
+function navGone() {
+	if (nav.startsWith('folder:'))
+		return ! folderIds().has(nav.substring(7));
+	if (nav.startsWith('c:'))
+		return ! (vault.collections || []).some(c => c != null && String(c.id) == nav.substring(2));
+	if (nav.startsWith('type:'))
+		return Types.byType(Number(nav.substring(5))) == null;
+	return false;
 }
 
 // when the button the keyboard was on has gone, hidden behind a phone's item or drawn again, the keyboard goes to the
@@ -168,55 +349,224 @@ function focusInSight() {
 	let back = $('app').className == 'show-detail' ? $('detail').querySelector('.head button.back') : null;
 	if (back && back.getClientRects().length == 0)
 		back = null;
-	let current = $('items').querySelector('.row.current .open');
-	let top = $('items').getBoundingClientRect().top, bottom = $('items').getBoundingClientRect().bottom;
+	// a phone's home holds the favourites' rows, and the sidebar's entries
+	let list = phone.matches && $('app').className == 'show-home' ? $('nav') : $('items');
+	let current = list.querySelector('.row.current .open');
+	let top = list.getBoundingClientRect().top, bottom = list.getBoundingClientRect().bottom;
 	// on a phone's list no item is open beside it: the row of the one left is gone to only where the list is
 	if (current && phone.matches && (current.getBoundingClientRect().bottom <= top || current.getBoundingClientRect().top >= bottom))
 		current = null;
 	// with no open row, the first row in sight: the list stays where it was left
-	let rows = [...$('items').querySelectorAll('.row .open')];
+	let rows = [...list.querySelectorAll('.row .open, .nav-item')].filter(r => r.getClientRects().length > 0);
 	let first = rows.find(r => r.getBoundingClientRect().top >= top) || rows[0];
 	let to = ! $('firstRun').hidden ? $('firstNew') : back || current || first || (phone.matches ? $('fabNew') : $('search'));
 	if (to)
 		to.focus({preventScroll: to === first});
 }
 
-function renderFilters() {
-	let types = $('typeFilter');
-	let counts = new Map();
-	for (let item of vault.items)
-		counts.set(item.type, (counts.get(item.type) || 0) + 1);
-	types.textContent = '';
-	types.append(el('option', {value: 'all', text: t('allTypes')}));
-	if (vault.items.some(i => i.favorite))
-		types.append(el('option', {value: 'favourites', text: t('favourites')}));
-	for (let ty of Types.LIST)
-		if (counts.has(ty.type))
-			types.append(el('option', {value: String(ty.type), text: t('typeCount', t('type_' + ty.key), counts.get(ty.type))}));
-	let others = vault.items.filter(i => Types.of(i).key == 'unknown').length;
-	if (others > 0)
-		types.append(el('option', {value: 'other', text: t('typeCount', t('type_unknown'), others)}));
-	if (! [...types.options].some(o => o.value == filterType))
-		filterType = 'all';
-	types.value = filterType;
-
-	let folders = $('folderFilter');
-	folders.textContent = '';
-	folders.append(el('option', {value: 'all', text: t('allFolders')}));
-	for (let f of vault.folders.slice().sort((a, b) => collator.compare(a.name, b.name)))
-		folders.append(el('option', {value: f.id, text: f.name}));
-	folders.append(el('option', {value: 'none', text: t('noFolder')}));
-	// an organisation's export groups items in collections rather than folders
-	let collections = vault.collections || [];
-	if (collections.length > 0) {
-		let group = el('optgroup', {label: t('collections')});
-		for (let c of collections.slice().sort((a, b) => collator.compare(a.name || '', b.name || '')))
-			group.append(el('option', {value: 'c:' + c.id, text: c.name || ''}));
-		folders.append(group);
+// The sidebar: everything, the favourites, the one-time codes, the types and the folders, each with how many items it
+// holds, as Bitwarden's sidebar has them. Wider than a phone the folders are a tree, as KeePassXC's groups are; below
+// 1100 px the sidebar folds to a rail of icons, unless unfolded. On a phone it is the home screen: the favourites
+// themselves at its top, as Bitwarden's app has them, and each folder a screen of its own, its folders in it first.
+function renderNav() {
+	let host = $('nav');
+	let at = document.activeElement;
+	let had = host.contains(at) ? at.dataset.nav || at.dataset.focus : null;
+	host.textContent = '';
+	let counts = navCounts();
+	let small = phone.matches;
+	let entry = (pick, icon, label, title) => {
+		let count = counts.get(pick) || 0;
+		return el('li', {}, [el('button', {type: 'button', class: 'nav-item', 'data-nav': pick, title: title || label,
+			'aria-current': pick == nav && ! small ? 'page' : null, onclick: () => navTo(pick)}, [
+			svg(icon), el('span', {class: 'nav-label', text: label}), count ? el('span', {class: 'count', text: count}) : null, svg('chevR', 'go')])]);
+	};
+	// a section folds by its heading, and stays folded on this device
+	let section = (key, title, extra, body) => {
+		let open = ! Layout.get('folded', []).includes(key);
+		return el('div', {class: 'nav-section s-' + key + (open ? '' : ' folded')}, [
+			el('div', {class: 'nav-head'}, [
+				el('button', {type: 'button', class: 'fold', 'aria-expanded': String(open), 'data-focus': 'fold:' + key, onclick: () => {
+					let folded = Layout.get('folded', []).filter(k => k != key);
+					Layout.set('folded', open ? folded.concat([key]) : folded);
+					renderNav();
+				}}, [el('span', {text: title}), svg('chevD', 'chev')]),
+				extra]),
+			body]);
+	};
+	if (small) {
+		let favourites = vault.items.filter(i => i.favorite).sort((a, b) => collator.compare(itemName(a), itemName(b)));
+		if (favourites.length > 0)
+			host.append(section('favourites', t('favourites'), null, el('ul', {class: 'favs'}, favourites.map(row))));
 	}
-	if (! [...folders.options].some(o => o.value == filterFolder))
-		filterFolder = 'all';
-	folders.value = filterFolder;
+	host.append(el('ul', {class: 'nav-list'}, [
+		entry('all', 'grid', t('allItems')),
+		small ? null : entry('favourites', 'star', t('favourites')),
+		entry('codes', 'clock', t('oneTimeCodes')),
+	]));
+	// the types there are items of, and the one picked though it has none left
+	let types = Types.LIST.filter(ty => counts.has('type:' + ty.type) || nav == 'type:' + ty.type)
+		.map(ty => entry('type:' + ty.type, ty.icon, t('type_' + ty.key)));
+	if (counts.has('other') || nav == 'other')
+		types.push(entry('other', 'note', t('type_unknown')));
+	if (types.length > 0)
+		host.append(section('types', t('types'), null, el('ul', {class: 'nav-list'}, types)));
+	// folded to a rail, the folders are a button that unfolds it, marked while a folder is shown; it goes to the tree,
+	// or with no folders, or the tree folded, to New folder
+	host.append(el('ul', {class: 'nav-list rail-only'}, [el('li', {}, [el('button', {type: 'button', class: 'nav-item', 'data-focus': 'unfold',
+		title: t('folders'), 'aria-current': nav.startsWith('folder:') ? 'page' : null, onclick: () => {
+			setRail(false);
+			let to = [$('nav').querySelector('.tree [tabindex="0"]'), $('nav').querySelector('[data-focus="newFolder"]')].find(b => b && b.getClientRects().length > 0);
+			if (to)
+				to.focus();
+		}}, [svg('tree'), el('span', {class: 'nav-label', text: t('folders')})])])]));
+	let tree = folderTree();
+	let make = button(t('newFolderTitle'), {icon: 'plus', iconOnly: true, cls: 'quiet small', focus: 'newFolder', onclick: () => folderAction(() => makeFolder(null))});
+	if (foldersWaiting)
+		busy(make, t('saving'), true);
+	host.append(section('folders', t('folders'), make, el('div', {}, [
+		small ? el('ul', {class: 'nav-list'}, tree.top.map(n => entry('folder:' + n.folder.id, 'folder', n.label, n.name))) : treeList(tree, counts),
+		el('ul', {class: 'nav-list'}, [entry('none', 'folder', t('noFolder'))]),
+	])));
+	// an organisation's export groups items in collections rather than folders
+	let collections = (vault.collections || []).filter(c => c != null && c.id != null)
+		.sort((a, b) => collator.compare(String(a.name || ''), String(b.name || '')));
+	if (collections.length > 0)
+		host.append(section('collections', t('collections'), null, el('ul', {class: 'nav-list'},
+			collections.map(c => entry('c:' + c.id, 'layers', String(c.name || ''))))));
+	let again = had == null ? null : [...host.querySelectorAll('[data-nav], [data-focus]')].find(e => (e.dataset.nav || e.dataset.focus) === had);
+	if (again && document.hasFocus()) {
+		if (again.getAttribute('role') == 'treeitem')
+			rove(again);
+		again.focus({preventScroll: true});
+	}
+}
+
+// the tree's own keyboard, as WAI-ARIA's tree view pattern has it: one Tab stop, the arrows to move, Right and Left to
+// open and close, Enter to show a folder's items
+function rove(to) {
+	for (let r of to.parentNode.children)
+		r.tabIndex = -1;
+	to.tabIndex = 0;
+}
+
+function toggleFolder(li, open) {
+	let id = li.dataset.nav.substring(7);
+	if (open)
+		openFolders.add(id);
+	else
+		openFolders.delete(id);
+	renderNav();
+}
+
+// The folders as a tree's rows, each a level deeper than the one it is in, up to five levels of indent so a deep
+// folder keeps room for its name; the one picked, or the first, takes the Tab stop. Only open folders' rows are drawn.
+function treeList(tree, counts) {
+	let ul = el('ul', {class: 'tree', role: 'tree', 'aria-label': t('folders')});
+	let walk = (nodes, level) => nodes.forEach((n, i) => {
+		let pick = 'folder:' + n.folder.id;
+		let open = n.children.length > 0 && openFolders.has(String(n.folder.id));
+		let count = counts.get(pick) || 0;
+		ul.append(el('li', {role: 'treeitem', class: 'nav-item l' + Math.min(level - 1, 4), 'data-nav': pick, title: n.name, tabindex: '-1',
+			'aria-level': level, 'aria-setsize': nodes.length, 'aria-posinset': i + 1,
+			'aria-expanded': n.children.length > 0 ? String(open) : null, 'aria-selected': String(pick == nav)}, [
+			el('span', {class: 'twist'}, n.children.length > 0 ? [svg('chevR')] : []),
+			svg('folder'), el('span', {class: 'nav-label', text: n.label}), count ? el('span', {class: 'count', text: count}) : null]));
+		if (open)
+			walk(n.children, level + 1);
+	});
+	walk(tree.top, 1);
+	let first = ul.querySelector('[aria-selected="true"]') || ul.firstChild;
+	if (first)
+		first.tabIndex = 0;
+	ul.addEventListener('click', e => {
+		let li = e.target.closest('[role="treeitem"]');
+		if (li == null)
+			return;
+		if (e.target.closest('.twist') && li.hasAttribute('aria-expanded'))
+			toggleFolder(li, li.getAttribute('aria-expanded') == 'false');
+		else
+			navTo(li.dataset.nav);
+	});
+	ul.addEventListener('keydown', e => {
+		let li = e.target.closest('[role="treeitem"]');
+		if (li == null || e.altKey || e.ctrlKey || e.metaKey)
+			return;
+		let rows = [...ul.children];
+		let i = rows.indexOf(li), level = Number(li.getAttribute('aria-level'));
+		let expanded = li.getAttribute('aria-expanded');
+		let move = to => {
+			if (to) {
+				rove(to);
+				to.focus();
+			}
+		};
+		if (e.key == 'ArrowDown')
+			move(rows[i + 1]);
+		else if (e.key == 'ArrowUp')
+			move(rows[i - 1]);
+		else if (e.key == 'Home')
+			move(rows[0]);
+		else if (e.key == 'End')
+			move(rows[rows.length - 1]);
+		else if (e.key == 'ArrowRight' && expanded == 'false')
+			toggleFolder(li, true);
+		else if (e.key == 'ArrowRight' && expanded == 'true')
+			move(rows[i + 1]);
+		else if (e.key == 'ArrowLeft' && expanded == 'true')
+			toggleFolder(li, false);
+		else if (e.key == 'ArrowLeft')
+			move(rows.slice(0, i).reverse().find(r => Number(r.getAttribute('aria-level')) < level));
+		else if ((e.key == 'Enter' || e.key == ' ') && ! e.repeat)
+			navTo(li.dataset.nav);
+		else if (e.key != 'Enter' && e.key != ' ')
+			return;
+		e.preventDefault();
+	});
+	return ul;
+}
+
+// a folder in a phone's list of a folder, above its items: a screen of its own, as KeePassDX opens its groups. A long
+// name takes two lines, then …; the whole name is on its tooltip.
+function folderRow(node, counts) {
+	let pick = 'folder:' + node.folder.id;
+	let count = counts.get(pick) || 0;
+	return el('li', {class: 'row folder-row'}, [
+		el('button', {type: 'button', class: 'open', title: node.name, onclick: () => navTo(pick)}, [
+			el('span', {class: 'type'}, [svg('folder')]),
+			el('span', {class: 'names'}, [el('span', {class: 'name two', text: node.label})]),
+			count ? el('span', {class: 'count', text: count}) : null,
+			svg('chevR', 'go'),
+		]),
+	]);
+}
+
+// over the list: what it shows, the folders a folder is in (each a way up), how many items, and their order
+function renderListHead(count, tree) {
+	let node = nav.startsWith('folder:') ? tree.of(nav.substring(7)) : null;
+	let ty = nav.startsWith('type:') ? Types.byType(Number(nav.substring(5))) : null;
+	let collection = nav.startsWith('c:') ? (vault.collections || []).find(c => c != null && String(c.id) == nav.substring(2)) : null;
+	$('listTitle').textContent = node ? node.label : ty ? t('type_' + ty.key) : collection ? String(collection.name || '')
+		: t({favourites: 'favourites', codes: 'oneTimeCodes', other: 'type_unknown', none: 'noFolder'}[nav] || 'allItems');
+	let crumbs = $('crumbs');
+	crumbs.textContent = '';
+	let up = [];
+	for (let n = node && node.parent; n != null; n = n.parent)
+		up.unshift(n);
+	// more than two folders up, the middle ones fold into …, named for screen readers and on its tooltip
+	let middle = up.slice(1, -1);
+	let shown = up.length > 2 ? [up[0], null, up[up.length - 1]] : up;
+	for (let n of shown) {
+		if (crumbs.firstChild)
+			crumbs.append(el('span', {class: 'sep', 'aria-hidden': 'true', text: '›'}));
+		crumbs.append(n == null
+			? el('span', {class: 'more', title: middle.map(m => m.label).join(' › ')}, [el('span', {'aria-hidden': 'true', text: '…'}), el('span', {class: 'sr', text: middle.map(m => m.label).join(', ')})])
+			: el('button', {type: 'button', class: 'crumb', title: n.name, text: n.label, onclick: () => navTo('folder:' + n.folder.id)}));
+	}
+	crumbs.hidden = up.length == 0;
+	$('folderWrap').hidden = node == null;
+	$('listCount').textContent = t('itemCount', count);
+	$('sort').value = Layout.get('sort') == 'changed' ? 'changed' : 'name';
 }
 
 function renderList() {
@@ -230,10 +580,23 @@ function renderList() {
 	let atOpen = at != null && at.classList.contains('open');
 	ul.textContent = '';
 	let items = shownItems();
+	let tree = folderTree();
+	renderListHead(items.length, tree);
+	// a phone's list of a folder starts with the folders in it; searched, it holds only what is found
+	let node = phone.matches && nav.startsWith('folder:') && query.trim() == '' ? tree.of(nav.substring(7)) : null;
+	let folders = node ? node.children : [];
+	if (folders.length > 0) {
+		let counts = navCounts();
+		ul.append(el('li', {class: 'sub-head', text: t('folders')}));
+		for (let n of folders)
+			ul.append(folderRow(n, counts));
+		if (items.length > 0)
+			ul.append(el('li', {class: 'sub-head', text: t('items')}));
+	}
 	for (let item of items)
 		ul.append(row(item));
-	if (items.length == 0)
-		ul.append(el('li', {class: 'none', text: t(vault.items.length == 0 ? 'firstTitle' : 'noMatch')}));
+	if (items.length == 0 && folders.length == 0)
+		ul.append(el('li', {class: 'none', text: t(vault.items.length == 0 ? 'firstTitle' : query.trim() ? 'noMatch' : 'emptyHere')}));
 	let again = atRow == null ? null : [...ul.children].find(r => r.dataset.id === atRow);
 	let to = again && (atOpen ? again.querySelector('.open') : again.querySelector('button.small') || again.querySelector('.open'));
 	if (to && document.hasFocus())
@@ -245,7 +608,9 @@ function row(item) {
 	let current = item.id == currentId;
 	let copy = quickCopy(item);
 	return el('li', {class: 'row' + (current ? ' current' : ''), 'data-id': item.id}, [
-		el('button', {type: 'button', class: 'open', 'aria-current': current ? 'true' : 'false', onclick: () => openItem(item.id)}, [
+		// a long name or username is cut with …: the whole of both on the tooltip
+		el('button', {type: 'button', class: 'open', 'aria-current': current ? 'true' : 'false', title: [itemName(item), subtitle(item)].filter(Boolean).join('\n'),
+			onclick: () => openItem(item.id)}, [
 			el('span', {class: 'type'}, [svg(ty.icon)]),
 			el('span', {class: 'names'}, [el('span', {class: 'name', text: itemName(item)}), el('span', {class: 'sub', text: subtitle(item)})]),
 			item.favorite ? svg('star', 'fav') : null,
@@ -257,7 +622,7 @@ function row(item) {
 
 // which row is open, without drawing the list again: a long list takes a while to draw on a phone
 function markCurrent() {
-	for (let r of $('items').children) {
+	for (let r of document.querySelectorAll('#items > .row, #nav .favs > .row')) {
 		let current = r.dataset.id === currentId;
 		r.classList.toggle('current', current);
 		let open = r.querySelector('.open');
@@ -326,7 +691,9 @@ function render() {
 	$('firstRun').hidden = ! empty;
 	if (empty)
 		return;
-	renderFilters();
+	if (navGone())
+		nav = 'all';
+	renderNav();
 	renderList();
 	renderDetail();
 }
@@ -335,25 +702,23 @@ function render() {
 
 const DOTS = '••••••••••';
 
-function secretValue(key, value, label, mono, multiline, primary) {
+function secretValue(key, value, label, mono, multiline) {
 	let showing = revealed.has(key);
 	let text = el('span', {class: 'text' + (showing ? '' : ' dots') + (mono && showing ? ' mono' : '') + (multiline && showing ? ' keybox' : ''),
 		text: showing ? value : DOTS});
-	let toggle = button(showing ? t('hide') : t('show'), {icon: showing ? 'eyeOff' : 'eye', cls: 'small', focus: 'show:' + key, onclick: () => {
+	let toggle = button(showing ? t('hide') : t('show'), {icon: showing ? 'eyeOff' : 'eye', iconOnly: true, cls: 'small quiet', focus: 'show:' + key, onclick: () => {
 		if (revealed.has(key))
 			revealed.delete(key);
 		else
 			revealed.add(key);
 		renderDetail();
 	}});
-	let copy = button(t('copy'), {icon: 'copy', cls: 'small' + (primary ? ' primary' : ''), focus: 'copy:' + key, onclick: () => copyText(value, label)});
-	copy.setAttribute('aria-label', t('copyNamed', label));
+	let copy = button(t('copyNamed', label), {icon: 'copy', iconOnly: true, cls: 'small quiet', focus: 'copy:' + key, onclick: () => copyText(value, label)});
 	return el('div', {class: 'val' + (multiline && showing ? ' block' : '')}, [text, toggle, copy]);
 }
 
 function plainValue(value, label, mono, multiline) {
-	let copy = button(t('copy'), {icon: 'copy', cls: 'small', focus: 'copy:' + label, onclick: () => copyText(value, label)});
-	copy.setAttribute('aria-label', t('copyNamed', label));
+	let copy = button(t('copyNamed', label), {icon: 'copy', iconOnly: true, cls: 'small quiet', focus: 'copy:' + label, onclick: () => copyText(value, label)});
 	if (multiline)
 		return el('div', {class: 'val block'}, [el('span', {class: 'text notebox' + (mono ? ' keybox' : ''), text: value}), copy]);
 	return el('div', {class: 'val'}, [el('span', {class: 'text' + (mono ? ' mono' : ''), text: value}), copy]);
@@ -371,9 +736,9 @@ function codeValue(code) {
 			return wrap.firstChild;
 		})(),
 		el('span', {class: 'secs'}),
-		button(t('copy'), {icon: 'copy', cls: 'small', focus: 'copy:totp', onclick: async () => copyText((await Totp.code(code, Date.now())).code, t('oneTimeCode'))}),
+		button(t('copyNamed', t('oneTimeCode')), {icon: 'copy', iconOnly: true, cls: 'small quiet', focus: 'copy:totp',
+			onclick: async () => copyText((await Totp.code(code, Date.now())).code, t('oneTimeCode'))}),
 	]);
-	node.lastChild.setAttribute('aria-label', t('copyNamed', t('oneTimeCode')));
 	node.totp = code;
 	return node;
 }
@@ -417,9 +782,19 @@ function startTicker() {
 		}, wait());
 }
 
-function viewField(label, children, wide) {
-	return el('div', {class: 'field' + (wide ? ' wide' : '')}, [el('span', {class: 'label', text: label})].concat(children));
+function viewField(label, children) {
+	return el('div', {class: 'field'}, [el('span', {class: 'label', text: label})].concat(children));
 }
+
+// the fields of a type in the boxes Bitwarden's item view groups them in; a type not listed has one box
+const GROUPS = {
+	login: [['loginCredentials']],
+	card: [['cardDetails']],
+	identity: [['personalDetails', ['title', 'firstName', 'middleName', 'lastName', 'username', 'company']],
+		['identification', ['ssn', 'passportNumber', 'licenseNumber']],
+		['contactInfo', ['email', 'phone', 'address1', 'address2', 'address3', 'city', 'state', 'postalCode', 'country']]],
+	sshKey: [['type_sshKey']],
+};
 
 function shownTypeValue(f, value) {
 	if (f.kind == 'month' && /^\d+$/.test(String(value)))
@@ -439,16 +814,17 @@ function viewItem(item) {
 	let d = typeData(item);
 	let inner = el('div', {class: 'detail-inner'});
 	let chips = [el('span', {class: 'chip', text: t('type_' + ty.key)})];
-	let folder = folderName(item.folderId);
-	if (folder)
-		chips.push(el('span', {class: 'chip', text: folder}));
 	for (let id of item.collectionIds || []) {
-		let c = (vault.collections || []).find(x => x.id == id);
+		let c = (vault.collections || []).find(x => x != null && x.id == id);
 		if (c)
 			chips.push(el('span', {class: 'chip', text: c.name}));
 	}
 	if (item.archivedDate)
 		chips.push(el('span', {class: 'chip warn', text: t('archived')}));
+	// the folder it is in, and the folders that one is in, as the tree has them: the whole path, wrapped when long
+	let node = item.folderId != null ? folderTree().of(String(item.folderId)) : null;
+	let where = node == null ? null : el('p', {class: 'where', title: node.name}, [svg('folder'), el('span', {class: 'sr', text: t('folder') + ': '}),
+		el('span', {}, folderPath(node).flatMap((part, i) => [i > 0 ? el('span', {class: 'sep', 'aria-hidden': 'true', text: ' › '}) : null, el('span', {text: part})]))]);
 	let star = button(t('favourite'), {icon: 'star', iconOnly: true, cls: 'quiet star', pressed: !! item.favorite,
 		focus: 'star', onclick: () => toggleFavourite(item.id)});
 	if (starsSaving.has(item.id))
@@ -467,40 +843,53 @@ function viewItem(item) {
 			focusInSight();
 		}}),
 		el('span', {class: 'type big'}, [svg(ty.icon)]),
-		el('div', {class: 'titles'}, [el('h2', {text: itemName(item)}), el('div', {class: 'chips'}, chips)]),
+		el('div', {class: 'titles'}, [el('h2', {text: itemName(item)}), where, el('div', {class: 'chips'}, chips)]),
 		// together, so that where the name hasn't room beside them they go under it as one
 		el('div', {class: 'tools'}, [star, remove, edit]),
 	]));
 
-	let fields = el('div', {class: 'fields'});
+	// each box under its heading, a field a row in it, its buttons at the row's end
+	let groups = el('div', {class: 'groups'});
+	let group = (title, rows) => {
+		rows = rows.filter(r => r != null);
+		if (rows.length > 0)
+			groups.append(el('section', {class: 'group'}, [title ? el('h3', {text: title}) : null, el('div', {class: 'box'}, rows)]));
+	};
 	let label = name => t('f_' + ty.key + '_' + name);
-	if (ty.key == 'unknown')
-		fields.append(el('div', {class: 'field wide'}, [el('div', {class: 'notice'}, [svg('note'), el('span', {text: t('unknownKept')})])]));
-	for (let f of ty.fields) {
+	let typeRow = f => {
 		let value = d[f.name];
 		if (! hasValue(value))
-			continue;
+			return null;
 		let multiline = f.kind == 'multiline' || f.kind == 'secretMultiline';
-		let node = f.kind == 'secret' || f.kind == 'secretMultiline'
-			? secretValue('t:' + f.name, String(value), label(f.name), f.mono, multiline, ty.key == 'login' && f.name == 'password')
-			: plainValue(shownTypeValue(f, value), label(f.name), f.mono, multiline);
-		fields.append(viewField(label(f.name), [node], f.wide || multiline));
+		return viewField(label(f.name), [f.kind == 'secret' || f.kind == 'secretMultiline'
+			? secretValue('t:' + f.name, String(value), label(f.name), f.mono, multiline)
+			: plainValue(shownTypeValue(f, value), label(f.name), f.mono, multiline)]);
+	};
+	if (ty.key == 'unknown')
+		group(null, [el('div', {class: 'notice'}, [svg('note'), el('span', {text: t('unknownKept')})])]);
+	for (let [title, names] of GROUPS[ty.key] || []) {
+		let rows = ty.fields.filter(f => names == null || names.includes(f.name)).map(typeRow);
+		if (ty.key == 'login') {
+			let code = codeOf(item);
+			if (code != null)
+				rows.push(viewField(t('oneTimeCode'), [codeValue(code)]));
+			else if (hasValue(d.totp))
+				// a key this app can't read is still the item's: kept, and shown as it is
+				rows.push(viewField(t('totpKey'), [secretValue('totp', String(d.totp), t('totpKey'), true),
+					el('span', {class: 'chip warn', text: t('totpUnreadable')})]));
+			for (let pk of d.fido2Credentials || [])
+				rows.push(el('div', {class: 'notice'}, [svg('fingerprint'), el('span', {text: t('passkeyKept', pk.rpId || '')})]));
+		}
+		group(t(title), rows);
 	}
 	if (ty.key == 'login') {
-		let code = hasValue(d.totp) ? Totp.parse(d.totp) : null;
-		if (code != null)
-			fields.append(viewField(t('oneTimeCode'), [codeValue(code)]));
-		else if (hasValue(d.totp))
-			// a key this app can't read is still the item's: kept, and shown as it is
-			fields.append(viewField(t('totpKey'), [secretValue('totp', String(d.totp), t('totpKey'), true),
-				el('span', {class: 'chip warn', text: t('totpUnreadable')})], true));
+		// websites are shown as text to copy: an app can't open a link in a new tab
 		let uris = (d.uris || []).filter(u => hasValue(u.uri));
-		if (uris.length > 0) {
-			// websites are shown as text to copy: an app can't open a link in a new tab
-			fields.append(viewField(uris.length == 1 ? t('website') : t('websites'), uris.map(u => plainValue(u.uri, t('website'))), true));
-		}
+		group(uris.length == 1 ? t('website') : t('websites'), uris.map(u => viewField(t('website'), [plainValue(u.uri, t('website'))])));
 	}
-	(item.fields || []).forEach((f, i) => {
+	if (hasValue(item.notes))
+		group(t('notes'), [el('div', {class: 'notes-text', text: item.notes})]);
+	group(t('customFields'), (item.fields || []).map((f, i) => {
 		let name = hasValue(f.name) ? f.name : t('unnamedField');
 		let node;
 		if (f.type == 1)
@@ -513,35 +902,25 @@ function viewItem(item) {
 			node = plainValue(f.value, name);
 		else
 			node = el('div', {class: 'val'}, [el('span', {class: 'text muted', text: '—'})]);
-		fields.append(viewField(name, [node]));
-	});
-	if (ty.key == 'login')
-		for (let pk of d.fido2Credentials || [])
-			fields.append(el('div', {class: 'field wide'}, [el('div', {class: 'notice'}, [svg('fingerprint'), el('span', {text: t('passkeyKept', pk.rpId || '')})])]));
-	let attachments = item.attachments || [];
-	if (attachments.length > 0) {
-		let list = el('div', {class: 'attachments'});
-		for (let a of attachments)
-			list.append(el('div', {class: 'attachment'}, [svg('paperclip'), el('span', {class: 'text', text: a.fileName}),
-				el('span', {class: 'size', text: formatSize(a.size)}),
-				button(t('saveToPeergos'), {icon: 'save', cls: 'small', focus: 'save:' + a.id, onclick: () => saveAttachment(item, a)})]));
-		fields.append(viewField(t('attachments'), [list], true));
-	}
-	if (hasValue(item.notes))
-		fields.append(viewField(t('notes'), [el('div', {class: 'notebox', text: item.notes})], true));
-	inner.append(fields);
+		return viewField(name, [node]);
+	}));
+	group(t('attachments'), (item.attachments || []).map(a => el('div', {class: 'attachment'}, [svg('paperclip'),
+		el('span', {class: 'text', text: a.fileName, title: a.fileName}), el('span', {class: 'size', text: formatSize(a.size)}),
+		button(t('saveToPeergos'), {icon: 'save', cls: 'small', focus: 'save:' + a.id, onclick: () => saveAttachment(item, a)})])));
+	inner.append(groups);
 
 	let foot = el('div', {class: 'foot'});
-	let history = item.passwordHistory || [];
-	if (history.length > 0)
-		foot.append(button(t('earlierPasswords', history.length), {icon: 'history', focus: 'history', onclick: () => showHistory(item)}));
 	if (item.creationDate)
 		foot.append(el('span', {text: t('created', formatDate(item.creationDate))}));
 	if (item.revisionDate)
 		foot.append(el('span', {text: t('changed', formatDate(item.revisionDate))}));
 	if (item.archivedDate)
 		foot.append(el('span', {text: t('archivedOn', formatDate(item.archivedDate))}));
-	inner.append(foot);
+	let history = item.passwordHistory || [];
+	if (history.length > 0)
+		foot.append(button(t('earlierPasswords', history.length), {icon: 'history', cls: 'small', focus: 'history', onclick: () => showHistory(item)}));
+	if (foot.firstChild)
+		inner.append(el('section', {class: 'group'}, [el('h3', {text: t('itemHistory')}), foot]));
 	return inner;
 }
 
@@ -586,7 +965,7 @@ function openItem(id) {
 		if (other)
 			revealed.clear();
 		currentId = id;
-		setView('detail');
+		showDetail();
 		// another item is shown from its top, not where the last one was left scrolled; on a phone, where the item is
 		// a screen of its own, the same one opened again from the list too
 		if (other || phone.matches)
@@ -634,7 +1013,7 @@ async function startEdit(item) {
 	revealed.clear();
 	draft = Editor.start(item, false);
 	mode = 'edit';
-	setView('detail');
+	showDetail();
 	render();
 	// an Edit that waited takes the keyboard only where Edit left it: not from the search or the page around the app,
 	// gone to meanwhile
@@ -659,12 +1038,12 @@ async function startNew() {
 		if (type == null)
 			return;
 		// the folder's own id, which an import may have kept as a number
-		let folder = filterFolder != 'all' && filterFolder != 'none' && ! filterFolder.startsWith('c:') ? vault.folders.find(f => String(f.id) === filterFolder) : null;
+		let folder = nav.startsWith('folder:') ? vault.folders.find(f => f != null && String(f.id) === nav.substring(7)) : null;
 		revealed.clear();
 		draft = Editor.start(Types.blank(type, folder ? folder.id : null), true);
 		mode = 'edit';
 		currentId = draft.item.id;
-		setView('detail');
+		showDetail();
 		openStep();
 		render();
 		$('e-name').focus();
@@ -770,9 +1149,10 @@ async function readLanded() {
 // redraw, gets a place.
 function redraw() {
 	let had = document.activeElement;
-	if (saving)
+	if (saving) {
+		renderNav();
 		renderList();
-	else
+	} else
 		render();
 	if (had && had !== document.body && (! document.contains(had) || had.getClientRects().length == 0))
 		focusInSight();
@@ -866,7 +1246,7 @@ function reopen(d) {
 		draft = d;
 		mode = 'edit';
 		currentId = d.item.id;
-		setView('detail');
+		showDetail();
 		openStep();
 		render();
 		$('e-name').focus();
@@ -1264,7 +1644,8 @@ async function askDelete(item) {
 	let after = mine && mine != rows[at] ? mine : at < 0 ? rows.find(r => r.getBoundingClientRect().top >= top) : rows[at + 1] || rows[at - 1];
 	render();
 	let to = after && $('items').querySelector('.row[data-id="' + CSS.escape(after.dataset.id) + '"] .open');
-	if (to && document.activeElement == document.body && document.hasFocus())
+	// not on a phone's home, which a favourite deleted goes back to: the list's rows are out of sight there
+	if (to && to.getClientRects().length > 0 && document.activeElement == document.body && document.hasFocus())
 		to.focus();
 	// the last one deleted: the first-run screen's
 	else
@@ -1301,66 +1682,108 @@ async function toggleFavourite(id) {
 	render();
 }
 
-// The folders, each with how many items it holds: made, renamed or deleted here. A deleted folder's items are kept,
-// under No folder, as Bitwarden keeps them.
-async function manageFolders() {
+// A folder made, renamed or deleted: from the sidebar's New folder, or the menu of the folder the list shows. Not
+// during an import, nor while a change to the folders still waits to be written; an editor is left first, as opening
+// another item leaves it.
+function folderAction(run) {
+	if (importing)
+		notice(t('importing'), true);
+	else if (foldersWaiting && ! saving)
+		notice(t('foldersSlow'));
+	else
+		leaveEdit(run);
+}
+
+// the folder the list shows, as the tree has it
+function shownFolder() {
+	return nav.startsWith('folder:') && vault != null ? folderTree().of(nav.substring(7)) : null;
+}
+
+// A new folder, at the top or in another (parent, a tree's node): in another, its name is the other's, a slash, then its
+// own, as Bitwarden nests folders. A write reported as failed may have landed: on the retry, or on making it again, the
+// folder is there already.
+async function makeFolder(parent) {
 	if (saving || vault == null)
 		return;
-	if (importing) {
-		notice(t('importing'), true);
+	let name = await Editor.askFolderName(vault.folders.filter(f => f != null),
+		parent ? {title: t('newFolderIn', parent.label), prefix: parent.name + '/'} : {});
+	if (name == null)
 		return;
-	}
-	// it comes back after each change, unless an editor was opened, or Edit pressed (one that will open: pressed after
-	// Folders), while the change was written
-	for (let again = false; mode != 'edit' && ! (again && [...editsWaiting.values()].includes(turns)); again = true) {
-		let folders = vault.folders.slice().sort((a, b) => collator.compare(a.name, b.name));
-		let rows = folders.map(f => {
-			let rename = button(t('rename'), {icon: 'pencil', iconOnly: true, cls: 'small quiet'});
-			rename.dataset.answer = 'rename:' + f.id;
-			let remove = button(t('delete'), {icon: 'trash', iconOnly: true, cls: 'small quiet'});
-			remove.dataset.answer = 'delete:' + f.id;
-			return el('li', {}, [el('span', {class: 'name', text: t('typeCount', f.name, vault.items.filter(i => i.folderId === f.id).length)}), rename, remove]);
-		});
-		let key = await ask({title: t('folders'), body: rows.length > 0 ? [el('ul', {class: 'folder-list'}, rows)] : [p(t('noFolders'))],
-			actions: [{key: 'new', label: t('newFolderTitle'), cls: 'small'}, null, {key: 'close', label: t('close'), cls: 'primary'}], cancel: 'close'});
-		// an import keeps a folder id that isn't text, such as 1, as it came
-		let folder = vault.folders.find(f => String(f.id) === key.substring(key.indexOf(':') + 1));
-		let id = folder && folder.id;
-		// one that gave the app back before it ended isn't followed by the folders again: its end is told when it comes
-		let held = true;
-		if (key == 'new') {
-			let name = await Editor.askFolderName(vault.folders);
-			let made = {id: crypto.randomUUID(), name: name};
-			// a write reported as failed may have landed: on the retry, or on making it again, the folder is there already
-			if (name != null)
-				held = await changeFolders(doc => {
-					if (! doc.folders.some(f => f.id === made.id || f.name === made.name))
-						doc.folders.push(made);
-				});
-		} else if (key.startsWith('rename:') && folder) {
-			let name = await Editor.askFolderName(vault.folders.filter(f => f.id !== id), {title: t('renameFolderTitle', folder.name), action: t('rename'), value: folder.name});
-			if (name != null && name != folder.name)
-				held = await changeFolders(doc => {
-					let f = doc.folders.find(x => x.id === id);
-					if (f)
-						f.name = name;
-				});
-		} else if (key.startsWith('delete:') && folder) {
-			let choice = await ask({title: t('deleteFolderTitle', folder.name), body: [p(t('deleteFolderText'))],
-				actions: [null, {key: 'cancel', label: t('cancel')}, {key: 'delete', label: t('delete'), cls: 'danger-outline'}], cancel: 'cancel'});
-			if (choice == 'delete')
-				held = await changeFolders(doc => {
-					doc.folders = doc.folders.filter(f => f.id !== id);
-					for (let item of doc.items)
-						if (item.folderId === id)
-							item.folderId = null;
-				});
+	let made = {id: crypto.randomUUID(), name: name};
+	if (parent)
+		openFolders.add(String(parent.folder.id));
+	await changeFolders(doc => {
+		// in the other as it is named now: another device may have renamed it meanwhile
+		let now = parent ? doc.folders.find(f => f != null && f.id === parent.folder.id && typeof f.name == 'string') : null;
+		made.name = now ? now.name + name.substring(parent.name.length) : name;
+		if (! doc.folders.some(f => f != null && (f.id === made.id || f.name === made.name)))
+			doc.folders.push(made);
+	});
+}
+
+// A folder's own name changed, where it is; the folders in it take the new name along, so they stay in it. Which those
+// are is read again from the folders written: one made in it on another device meanwhile goes along too, and a folder
+// renamed or deleted there in the meantime is left as that device left it.
+async function renameFolder(node) {
+	if (saving || vault == null)
+		return;
+	let old = node.name;
+	let prefix = old.substring(0, old.length - node.label.length);
+	// the folders in it take what follows its name in theirs after the new name: none of those may be another's either
+	let mine = new Set(), ends = [];
+	let walk = n => {
+		mine.add(n.folder);
+		if (n !== node)
+			ends.push(n.name.substring(old.length));
+		n.children.forEach(walk);
+	};
+	walk(node);
+	let name = await Editor.askFolderName(vault.folders.filter(f => f != null && ! mine.has(f)),
+		{title: t('renameFolderTitle', node.label), action: t('rename'), value: node.label, prefix: prefix, inside: ends});
+	if (name == null || name == old)
+		return;
+	await changeFolders(doc => {
+		let now = folderTree(doc.folders).of(node.folder.id);
+		if (now == null || now.name !== old)
+			return;
+		let rename = n => {
+			n.folder.name = name + n.name.substring(old.length);
+			n.children.forEach(rename);
+		};
+		rename(now);
+	});
+}
+
+// A folder deleted: its items are kept, under No folder, and the folders in it stay, as Bitwarden keeps them. The list
+// that showed it leaves it once the delete is asked for: a phone goes back a screen, as Back would; a wider screen shows
+// the folder it was in.
+async function deleteFolder(node) {
+	if (saving || vault == null)
+		return;
+	let id = node.folder.id;
+	let body = [p(t('deleteFolderText'))];
+	if (node.children.length > 0)
+		body.push(p(t('deleteFolderInside')));
+	let choice = await ask({title: t('deleteFolderTitle', node.label), body: body,
+		actions: [null, {key: 'cancel', label: t('cancel')}, {key: 'delete', label: t('delete'), cls: 'danger-outline'}], cancel: 'cancel'});
+	if (choice != 'delete')
+		return;
+	if (nav == 'folder:' + id) {
+		if (phone.matches && history.state && history.state.passwordsList == nav) {
+			history.back();
 		} else {
-			return;
+			nav = node.parent ? 'folder:' + node.parent.folder.id : 'all';
+			render();
+			// the folder's menu button the dialog gave the keyboard back to is gone with it, in All items
+			focusInSight();
 		}
-		if (! held)
-			return;
 	}
+	await changeFolders(doc => {
+		doc.folders = doc.folders.filter(f => f == null || f.id !== id);
+		for (let item of doc.items)
+			if (item.folderId === id)
+				item.folderId = null;
+	});
 }
 
 // A change to the folders, written as an item's is: the vault is read again and only the change applied. Not ended within
@@ -1369,8 +1792,9 @@ async function manageFolders() {
 async function changeFolders(change) {
 	let release = hold(false, () => notice(t('foldersSlow')));
 	foldersWaiting = true;
-	// nothing opens until it is written, so the Folders button turns meanwhile
-	busy($('foldersButton'), t('saving'), true);
+	// nothing opens until it is written, so New folder and the folder's menu turn meanwhile
+	busy($('folderButton'), t('saving'), true);
+	renderNav();
 	let failed = await Vault.change(change).then(() => null, e => e);
 	let held = release();
 	if (failed) {
@@ -1382,7 +1806,7 @@ async function changeFolders(change) {
 		notice(t('foldersSaved'));
 	}
 	foldersWaiting = false;
-	busy($('foldersButton'), null, true);
+	busy($('folderButton'), null, true);
 	vault = Vault.get();
 	redraw();
 	return held;
@@ -1931,19 +2355,53 @@ function applyTheme(theme) {
 	document.documentElement.setAttribute('data-theme', theme == 'dark-mode' ? 'dark' : 'light');
 }
 
+// the bar's More (Import and Export on a phone) and the menu of the folder the list shows
+const MENUS = [['moreButton', 'moreMenu'], ['folderButton', 'folderMenu']];
+
 function closeMenu() {
-	let inside = $('moreMenu').contains(document.activeElement);
-	$('moreMenu').hidden = true;
-	$('moreButton').setAttribute('aria-expanded', 'false');
-	// the keyboard, on a menu item, goes to the menu's button: what the item opens hands it back there
-	if (inside)
-		$('moreButton').focus();
+	for (let [b, m] of MENUS) {
+		if ($(m).hidden)
+			continue;
+		let inside = $(m).contains(document.activeElement);
+		$(m).hidden = true;
+		$(b).setAttribute('aria-expanded', 'false');
+		// the keyboard, on a menu item, goes to the menu's button: what the item opens hands it back there
+		if (inside)
+			$(b).focus();
+	}
 }
+
+// Below 1100 px the sidebar folds to a rail of icons, so the item keeps its room; its button folds and unfolds it, and
+// what was chosen is kept for screens as wide
+const roomy = window.matchMedia('(min-width: 1100px)');
+
+function applyRail() {
+	let rail = Layout.get(roomy.matches ? 'railWide' : 'railNarrow', ! roomy.matches);
+	$('panes').classList.toggle('railed', rail);
+	let label = t(rail ? 'showSidebar' : 'hideSidebar');
+	$('sidebarButton').setAttribute('aria-label', label);
+	$('sidebarButton').title = label;
+}
+
+function setRail(rail) {
+	Layout.set(roomy.matches ? 'railWide' : 'railNarrow', rail);
+	applyRail();
+}
+
+roomy.addEventListener('change', applyRail);
+$('sidebarButton').addEventListener('click', () => setRail(! $('panes').classList.contains('railed')));
 
 // the list is drawn again once typing pauses, not at every key
 let searchTimer = null;
 $('search').addEventListener('input', e => {
 	query = e.target.value;
+	// typed on a phone's home: what it finds in everything, on the list's screen. Not while the vault is read, nor
+	// before it has anything in it: the list is drawn as it comes
+	if (phone.matches && $('app').className == 'show-home' && query.trim() != '' && vault != null && ! $('panes').hidden) {
+		clearTimeout(searchTimer);
+		navTo('all');
+		return;
+	}
 	clearTimeout(searchTimer);
 	searchTimer = setTimeout(renderList, 120);
 });
@@ -1958,7 +2416,7 @@ $('search').addEventListener('keydown', e => {
 	clearTimeout(searchTimer);
 	renderList();
 	let first = $('items').querySelector('.row .open');
-	if (first == null)
+	if (first == null || first.getClientRects().length == 0)
 		return;
 	e.preventDefault();
 	first.focus();
@@ -1975,13 +2433,16 @@ $('items').addEventListener('keydown', e => {
 	if (next)
 		next.focus();
 });
-$('typeFilter').addEventListener('change', e => {
-	filterType = e.target.value;
+$('sort').addEventListener('change', e => {
+	Layout.set('sort', e.target.value);
 	renderList();
 });
-$('folderFilter').addEventListener('change', e => {
-	filterFolder = e.target.value;
-	renderList();
+// up a screen on a phone: to the folder this one was opened from, or home
+$('listBack').addEventListener('click', () => {
+	if (history.state && history.state.passwordsList != null)
+		history.back();
+	else
+		showHome();
 });
 for (let id of ['newButton', 'fabNew', 'firstNew'])
 	$(id).addEventListener('click', () => startNew());
@@ -2006,25 +2467,37 @@ for (let id of ['exportButton', 'menuExport'])
 		else
 			startExport();
 	});
-// the editor is left first, as opening another item leaves it; one change to the folders at a time, so one still being
-// written after the app was given back is waited for
-$('foldersButton').addEventListener('click', () => importing ? notice(t('importing'), true)
-	: foldersWaiting && ! saving ? notice(t('foldersSlow')) : leaveEdit(() => manageFolders()));
-$('moreButton').addEventListener('click', e => {
-	e.stopPropagation();
-	let open = $('moreMenu').hidden;
-	$('moreMenu').hidden = ! open;
-	$('moreButton').setAttribute('aria-expanded', String(open));
-	if (open)
-		$('moreMenu').querySelector('button').focus();
-});
-document.addEventListener('click', e => {
-	if (! $('moreMenu').hidden && ! $('moreMenu').contains(e.target))
+// what the folder menu does is to the folder the list shows, as it is when chosen
+for (let [id, run] of [['menuNewInside', makeFolder], ['menuRename', renameFolder], ['menuDelete', deleteFolder]])
+	$(id).addEventListener('click', () => {
 		closeMenu();
-});
-// not on a focus going nowhere: a click on a button in Safari moves no focus, and the menu has to stay for it
-$('moreButton').parentNode.addEventListener('focusout', e => {
-	if (! $('moreMenu').hidden && e.relatedTarget != null && ! e.currentTarget.contains(e.relatedTarget))
+		let node = shownFolder();
+		if (node)
+			folderAction(() => run(node));
+	});
+for (let [b, m] of MENUS) {
+	$(b).addEventListener('click', e => {
+		e.stopPropagation();
+		// its folder's change still being written: the menu waits, as New folder does
+		if (b == 'folderButton' && foldersWaiting && ! saving) {
+			notice(t('foldersSlow'));
+			return;
+		}
+		let open = $(m).hidden;
+		closeMenu();
+		$(m).hidden = ! open;
+		$(b).setAttribute('aria-expanded', String(open));
+		if (open)
+			$(m).querySelector('button').focus();
+	});
+	// not on a focus going nowhere: a click on a button in Safari moves no focus, and the menu has to stay for it
+	$(b).parentNode.addEventListener('focusout', e => {
+		if (! $(m).hidden && e.relatedTarget != null && ! e.currentTarget.contains(e.relatedTarget))
+			closeMenu();
+	});
+}
+document.addEventListener('click', e => {
+	if (MENUS.some(([b, m]) => ! $(m).hidden && ! $(m).contains(e.target)))
 		closeMenu();
 });
 $('fileInput').addEventListener('change', e => {
@@ -2045,10 +2518,18 @@ document.addEventListener('keydown', e => {
 	}
 	if (dialogOpen)
 		return;
+	// the search, as in Bitwarden and KeePassXC, rather than the browser's find in the app's frame
+	if ((e.ctrlKey || e.metaKey) && ! e.altKey && (e.key == 'f' || e.key == 'F') && $('search').getClientRects().length > 0) {
+		e.preventDefault();
+		$('search').focus();
+		$('search').select();
+		return;
+	}
 	if (e.key == 'Escape') {
-		if (! $('moreMenu').hidden) {
+		let menu = MENUS.find(([b, m]) => ! $(m).hidden);
+		if (menu) {
 			closeMenu();
-			$('moreButton').focus();
+			$(menu[0]).focus();
 		} else if (mode == 'edit') {
 			e.preventDefault();
 			leaveEdit(() => {});
@@ -2056,6 +2537,13 @@ document.addEventListener('keydown', e => {
 			toList();
 			renderList();
 			focusInSight();
+		} else if (phone.matches && $('app').className == 'show-list' && e.target == $('search') && $('search').value != '') {
+			// in the search with something typed, Escape clears it first, in every browser
+			e.preventDefault();
+			$('search').value = '';
+			$('search').dispatchEvent(new Event('input'));
+		} else if (phone.matches && $('app').className == 'show-list') {
+			$('listBack').click();
 		}
 	}
 });
@@ -2063,13 +2551,16 @@ document.addEventListener('keydown', e => {
 window.addEventListener('popstate', async () => {
 	let keep = keepDialog;
 	keepDialog = false;
-	if (dialogOpen || keep) {
+	// an open menu closes as a dialog does, and nothing goes back with it
+	if (dialogOpen || keep || MENUS.some(([b, m]) => ! $(m).hidden)) {
 		if (! keep)
 			document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}));
-		// the step comes back only while an item or the editor is in sight: the app's own Back, as when an item
-		// deleted on another device closes under its dialog, leaves none behind
+		// the step comes back only while an item, the editor or a phone's list is in sight: the app's own Back, as
+		// when an item deleted on another device closes under its dialog, leaves none behind, the list's own still there
 		if (mode == 'edit' || $('app').className == 'show-detail')
 			openStep();
+		else if (phone.matches && $('app').className == 'show-list' && (history.state || {}).passwordsList !== nav)
+			history.pushState({passwordsList: nav}, '');
 		return;
 	}
 	if (mode == 'edit') {
@@ -2079,8 +2570,24 @@ window.addEventListener('popstate', async () => {
 		await leaveEdit(() => {});
 		return;
 	}
-	if ($('app').className == 'show-detail') {
+	// back from the item to the list it was opened from, or home; from a list to the one it was opened from, or home
+	let s = history.state || {};
+	if ($('app').className == 'show-detail' || phone.matches && $('app').className == 'show-list') {
+		if (s.passwordsList == null && phone.matches) {
+			showHome();
+			return;
+		}
+		let list = $('app').className == 'show-detail';
 		setView('list');
+		if (s.passwordsList != null && s.passwordsList !== nav) {
+			nav = s.passwordsList;
+			if (navGone())
+				nav = 'all';
+			$('items').scrollTop = 0;
+			renderNav();
+		} else if (! list) {
+			return;
+		}
 		renderList();
 		focusInSight();
 	}
@@ -2138,4 +2645,5 @@ async function start() {
 
 translatePage();
 applyTheme(params.get('theme'));
+applyRail();
 start();
