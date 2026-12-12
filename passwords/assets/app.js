@@ -565,6 +565,11 @@ function renderListHead(count, tree) {
 	}
 	crumbs.hidden = up.length == 0;
 	$('folderWrap').hidden = node == null;
+	// the folder gone, its menu goes with it, or the next Back or Escape would only close it unseen
+	if (node == null && ! $('folderMenu').hidden) {
+		$('folderMenu').hidden = true;
+		$('folderButton').setAttribute('aria-expanded', 'false');
+	}
 	$('listCount').textContent = t('itemCount', count);
 	$('sort').value = Layout.get('sort') == 'changed' ? 'changed' : 'name';
 }
@@ -2462,7 +2467,8 @@ $('sideHandle').addEventListener('pointerdown', e => {
 	document.documentElement.classList.add('resizing');
 });
 $('sideHandle').addEventListener('pointermove', e => {
-	if (sideDrag == null)
+	// a click that wobbles a pixel is still a click, and leaves the width kept as it was
+	if (sideDrag == null || sideDrag.to == null && Math.abs(e.clientX - sideDrag.x) < 3)
 		return;
 	sideDrag.to = sideAt(sideDrag.from + e.clientX - sideDrag.x);
 	drawSide(sideDrag.to.rail, sideDrag.to.width);
@@ -2473,10 +2479,14 @@ $('sideHandle').addEventListener('pointercancel', () => endSideDrag(false));
 $('sideHandle').addEventListener('lostpointercapture', () => endSideDrag(true));
 $('sideHandle').addEventListener('dblclick', () => setRail(! isRail()));
 $('sideHandle').addEventListener('keydown', e => {
+	// Alt+Left is the browser's Back, and the other modified keys are the browser's too
+	if (e.altKey || e.ctrlKey || e.metaKey)
+		return;
 	let rail = isRail(), width = sideWidth();
-	if (e.key == 'Enter')
-		setRail(! rail);
-	else if (e.key == 'ArrowLeft') {
+	if (e.key == 'Enter') {
+		if (! e.repeat)
+			setRail(! rail);
+	} else if (e.key == 'ArrowLeft') {
 		if (! rail)
 			setSide(false, Math.max(SIDE_MIN, width - SIDE_STEP));
 	} else if (e.key == 'ArrowRight')
