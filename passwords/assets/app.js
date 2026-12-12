@@ -2409,6 +2409,7 @@ function drawSide(rail, width) {
 	let label = t(rail ? 'showSidebar' : 'hideSidebar');
 	$('sidebarButton').setAttribute('aria-label', label);
 	$('sidebarButton').title = label;
+	$('sidebarButton').setAttribute('aria-expanded', String(! rail));
 	// a WAI-ARIA window splitter: where it is, from folded to the rail to as wide as it may be
 	let handle = $('sideHandle');
 	handle.setAttribute('aria-valuemin', sideStyle('--rail'));
