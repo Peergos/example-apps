@@ -143,7 +143,7 @@ async function listFolder(dir, g) {
 		// a name with a dot first, or a backslash, is one the folder API doesn't reach: hidden, as such a folder is
 		files: listing.files.map(named).filter(f => f.name.length > EXT.length && f.name.toLowerCase().endsWith(EXT)
 			&& ! f.name.startsWith('.') && ! f.name.includes('\\')),
-		subs: listing.subFolders.map(named).filter(f => ! f.name.startsWith('.')),
+		subs: listing.subFolders.map(named).filter(f => ! f.name.startsWith('.') && ! f.name.includes('\\')),
 	};
 }
 
@@ -403,8 +403,13 @@ async function loadFolder(dir) {
 		here = parentOf(here);
 	sortNotes();
 	// the note open, changed elsewhere, is read again and shown
-	if (current != null && ! current.loaded && current.name != null)
-		loadBody(current).then(() => render(), () => {});
+	if (current != null && ! current.loaded && current.name != null) {
+		let open = current;
+		loadBody(open).then(() => render(), () => {
+			if (current == open)
+				notice(t('couldNotRead', open.savedTitle));
+		});
+	}
 }
 
 // listed if it hasn't been; one not known, or gone, isn't
@@ -679,7 +684,10 @@ async function save() {
 						throw new UserError(t('alreadyInFolder', target));
 					replaced = there == null ? null : fileOf(n);
 				} else {
+					// the file has its new name now, whatever becomes of the write: a listing or a retry finds it by it
 					await renameFile(fileOf(n), target);
+					n.name = target;
+					n.savedTitle = title;
 				}
 			}
 			await writeFile(join(n.dir, target), text);
@@ -814,6 +822,7 @@ function takeName(n, name) {
 	}
 	n.name = name;
 	n.savedTitle = title;
+	n.stamp = null;
 }
 
 // A saved note into another folder of the tree, as "title (2)" there if its title is taken. Only with its edits saved:
@@ -1092,7 +1101,13 @@ async function moveAll(from, to, saved, plan) {
 				// written to its new name in the folder it is in, then moved: the file itself goes, shares and all
 				if (name != n.name)
 					await renameFile(n.name, name, from);
-				await moveFile(name, from, to, '');
+				try {
+					await moveFile(name, from, to, '');
+				} catch (e) {
+					if (name != n.name)
+						await renameFile(name, n.name, from).catch(() => {});
+					throw e;
+				}
 			} else {
 				// copied, then removed - only once the copy is there, so a failure leaves a duplicate, not a loss
 				await writeFile(name, await readBytes(n.name, from), to);
@@ -1145,6 +1160,14 @@ window.addEventListener('popstate', () => {
 	if (! phone.matches || grant == null)
 		return;
 	let view = $('app').className.substring(5);
+	// a dialog or a menu closes as Cancel and Escape do, and the screen under it keeps its step
+	if (! $('dialog').hidden || MENUS.some(([b, m]) => ! $(m).hidden)) {
+		if (! $('dialog').hidden)
+			$('dialog').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+		closeMenus();
+		stepTo(view);
+		return;
+	}
 	// the screen to choose another folder goes as its Cancel does, and the screen under it keeps its step
 	if (! $('setup').hidden) {
 		if ($('setup').dataset.mode == 'change') {
@@ -1152,14 +1175,6 @@ window.addEventListener('popstate', () => {
 			render();
 			stepTo(view);
 		}
-		return;
-	}
-	// a dialog or a menu closes as Cancel and Escape do, and the screen under it keeps its step
-	if (! $('dialog').hidden || MENUS.some(([b, m]) => ! $(m).hidden)) {
-		if (! $('dialog').hidden)
-			$('dialog').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
-		closeMenus();
-		stepTo(view);
 		return;
 	}
 	if (view == 'detail') {
