@@ -1727,8 +1727,9 @@ async function makeFolder(parent) {
 }
 
 // A folder's own name changed, where it is; the folders in it take the new name along, so they stay in it. Which those
-// are is read again from the folders written: one made in it on another device meanwhile goes along too, and a folder
-// renamed or deleted there in the meantime is left as that device left it.
+// are is read again from the folders written: one made in it on another device meanwhile goes along too. One renamed or
+// deleted there in the meantime is left as that device left it, and the names are checked again on what is read: the
+// rename is told as not made if another device took one of them, or made a folder in it that would get too long a name.
 async function renameFolder(node) {
 	if (saving || vault == null)
 		return;
@@ -1750,12 +1751,21 @@ async function renameFolder(node) {
 	await changeFolders(doc => {
 		let now = folderTree(doc.folders).of(node.folder.id);
 		if (now == null || now.name !== old)
-			return;
-		let rename = n => {
-			n.folder.name = name + n.name.substring(old.length);
-			n.children.forEach(rename);
+			throw new Error(t('folderChanged', node.label));
+		let renamed = new Map();
+		let take = n => {
+			renamed.set(n.folder, name + n.name.substring(old.length));
+			n.children.forEach(take);
 		};
-		rename(now);
+		take(now);
+		for (let to of renamed.values()) {
+			if (Types.utf8Length(to) > Types.LIMIT.short)
+				throw new Error(t('tooLong', Types.LIMIT.short));
+			if (doc.folders.some(f => f != null && ! renamed.has(f) && f.name == to))
+				throw new Error(to == name ? t('folderExists') : t('folderTwice', to));
+		}
+		for (let [f, to] of renamed)
+			f.name = to;
 	});
 }
 
