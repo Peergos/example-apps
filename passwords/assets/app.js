@@ -162,7 +162,7 @@ function shownItems() {
 
 // The folders as a tree, read from the slashes in their names as Bitwarden nests them: "Work/Clients" is in "Work".
 // One whose parent isn't there goes in the nearest folder that is, under the rest of its name ("Old/Contracts" in
-// "Work" for "Work/Old/Contracts"), or at the top under its whole name. Only the names are stored, as they always were.
+// "Work" for "Work/Old/Contracts"), or at the top under its whole name. Only the names are stored, as Bitwarden has them.
 // Of the vault shown, or of folders read again to be written.
 function folderTree(folders = vault.folders) {
 	let name = f => f.name == null ? '' : String(f.name);
@@ -641,7 +641,7 @@ function renderDetail() {
 	if (mode == 'edit' && draft != null) {
 		if (shownDraft != draft) {
 			shownDraft = draft;
-			Editor.render(host, draft, vault.folders, {save: () => saveDraft(false), cancel: () => leaveEdit(() => {}), remove: () => askDelete(draft.item)});
+			Editor.render(host, draft, vault.folders.filter(f => f != null && typeof f == 'object'), {save: () => saveDraft(false), cancel: () => leaveEdit(() => {}), remove: () => askDelete(draft.item)});
 		}
 		return;
 	}
@@ -791,7 +791,7 @@ function viewField(label, children) {
 	return el('div', {class: 'field'}, [el('span', {class: 'label', text: label})].concat(children));
 }
 
-// the fields of a type in the boxes Bitwarden's item view groups them in; a type not listed has one box
+// the fields of a type in the boxes Bitwarden's item view groups them in; a type not listed (a note, one unknown) has none
 const GROUPS = {
 	login: [['loginCredentials']],
 	card: [['cardDetails']],
@@ -1728,7 +1728,7 @@ async function makeFolder(parent) {
 		if (doc.folders.some(f => f != null && f.name === made.name))
 			return;
 		if (Types.utf8Length(made.name) > Types.LIMIT.short)
-			throw new Error(t('tooLong', Types.LIMIT.short));
+			throw new Error(t('tooLong', Types.LIMIT.short.toLocaleString(locale)));
 		doc.folders.push(made);
 	});
 }
@@ -1770,7 +1770,7 @@ async function renameFolder(node) {
 		take(now);
 		for (let to of renamed.values()) {
 			if (Types.utf8Length(to) > Types.LIMIT.short)
-				throw new Error(t('tooLong', Types.LIMIT.short));
+				throw new Error(t('tooLong', Types.LIMIT.short.toLocaleString(locale)));
 			if (doc.folders.some(f => f != null && ! renamed.has(f) && f.name == to))
 				throw new Error(to == name ? t('folderExists') : t('folderTwice', to));
 		}

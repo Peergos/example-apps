@@ -392,8 +392,10 @@ const Editor = (() => {
 		let item = draft.item;
 		// one made in this edit that a try of it has stored by now (the edit reopened) is the vault's own
 		let all = folders.concat(draft.newFolders.filter(f => ! folders.some(x => x.id === f.id)));
+		// a name that isn't text, from another app, is shown as text
+		let name = f => f.name == null ? '' : String(f.name);
 		let options = [{value: '', label: t('noFolder')}]
-			.concat(all.slice().sort((a, b) => a.name.localeCompare(b.name, locale)).map(f => ({value: String(f.id), label: f.name})))
+			.concat(all.slice().sort((a, b) => name(a).localeCompare(name(b), locale)).map(f => ({value: String(f.id), label: name(f)})))
 			.concat([{value: '*new', label: t('newFolder')}]);
 		let host = el('div');
 		// a folder deleted on another device is no folder here, as in the list: the item keeps it until another is chosen
@@ -440,7 +442,7 @@ const Editor = (() => {
 				let whole = (opts.prefix || '') + v;
 				let theirs = (opts.inside || []).map(end => whole + end);
 				let twice = theirs.find(n => folders.some(f => f.name == n));
-				let problem = v == '' ? t('required') : [whole].concat(theirs).some(n => Types.utf8Length(n) > Types.LIMIT.short) ? t('tooLong', Types.LIMIT.short)
+				let problem = v == '' ? t('required') : [whole].concat(theirs).some(n => Types.utf8Length(n) > Types.LIMIT.short) ? t('tooLong', Types.LIMIT.short.toLocaleString(locale))
 					: folders.some(f => f.name == whole) ? t('folderExists') : twice != null ? t('folderTwice', twice) : null;
 				message.textContent = problem || '';
 				message.hidden = problem == null;
