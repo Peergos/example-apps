@@ -498,21 +498,42 @@ async function openFolder(path) {
 
 // While a note has edits that are not saved, they are kept in this browser too, so closing the app - which
 // Peergos does without asking it - loses nothing: they are offered back the next time. A note's name is its path in
-// the folder: one in the folder itself has just its file name, as before there were folders in it.
+// the folder: one in the folder itself has just its file name, which is how a draft kept by 1.0.0 names it too. base
+// tells whether the file is still the one the edits began from.
 function scheduleDraft() {
 	clearTimeout(draftTimer);
-	draftTimer = setTimeout(() => {
-		if (current != null && isDirty(current))
-			store(KEYS.draft, JSON.stringify({grantId: grant.grantId, name: current.name == null ? null : fileOf(current),
-				dir: current.dir, title: current.title, body: current.body}));
-		else
-			store(KEYS.draft, null);
-	}, 800);
+	draftTimer = setTimeout(writeDraft, 800);
+}
+
+function writeDraft() {
+	draftTimer = null;
+	if (current != null && isDirty(current))
+		store(KEYS.draft, JSON.stringify({grantId: grant.grantId, name: current.name == null ? null : fileOf(current),
+			dir: current.dir, title: current.title, body: current.body, base: current.raw == null ? null : fingerprint(current.raw)}));
+	else
+		store(KEYS.draft, null);
+}
+
+// a short fingerprint of a text (FNV-1a), to tell whether a file has changed since
+function fingerprint(text) {
+	let h = 0x811c9dc5;
+	for (let i = 0; i < text.length; i++)
+		h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+	return text.length + ':' + (h >>> 0).toString(36);
 }
 
 function clearDraft() {
 	clearTimeout(draftTimer);
+	draftTimer = null;
 	store(KEYS.draft, null);
+}
+
+// the app closed or put away with the last keystrokes not yet kept: kept now
+function flushDraft() {
+	if (draftTimer != null) {
+		clearTimeout(draftTimer);
+		writeDraft();
+	}
 }
 
 // The draft kept for this folder, and the folder its note is in, listed: one gone since, and the note with it, gives a
@@ -554,6 +575,10 @@ async function offerDraft({draft, dir, file}) {
 			return;
 		}
 	}
+	// saved elsewhere since the edits began, or (null) a draft of one already found so: a save asks, as it does for a
+	// note changed while it is open. A draft kept by 1.0.0 has no base
+	if (n.name != null && (draft.base === null || typeof draft.base == 'string' && fingerprint(n.raw) != draft.base))
+		n.raw = null;
 	n.title = String(draft.title || '');
 	n.body = String(draft.body || '');
 	here = dir;
@@ -756,6 +781,7 @@ async function saveBeside(n, typed, text) {
 	n.savedBody = typed.body;
 	n.modified = new Date();
 	n.stamp = null;
+	n.size = new TextEncoder().encode(text).length;
 	afterSave(n, typed);
 	return true;
 }
@@ -1057,6 +1083,7 @@ async function chooseFolder() {
 		there = (await listFolder('', chosen)).files.map(f => f.name.toLowerCase());
 	} catch (e) {
 		notice(t('couldNotReadFolder', chosen.path));
+		await forget(chosen);
 		return;
 	}
 	let plan = movePlan(saved, there);
@@ -1081,6 +1108,8 @@ async function chooseFolder() {
 		await leave(old, chosen);
 	else if (choice == 'move')
 		await moveAll(old, chosen, saved, plan);
+	else
+		await forget(chosen);
 }
 
 // The name each note goes under in the folder it moves to: its own, or the first "title (n)" free both there
@@ -1101,11 +1130,15 @@ function movePlan(saved, there) {
 	return plan;
 }
 
-// the app no longer needs the folder it leaves, so Peergos is told to forget that access
-async function leave(old, chosen) {
+// a folder the app doesn't use: Peergos is told to forget that access
+async function forget(g) {
 	try {
-		await fetch(API + '/grants/' + old.grantId, {method: 'DELETE'});
+		await fetch(API + '/grants/' + g.grantId, {method: 'DELETE'});
 	} catch (e) {}
+}
+
+async function leave(old, chosen) {
+	await forget(old);
 	await useGrant(chosen);
 }
 
@@ -1576,6 +1609,7 @@ function render() {
 function ask({title, body, actions, cancel, focus, ready}) {
 	return new Promise(resolve => {
 		let scrim = $('dialog');
+		let behind = ['setup', 'panes', 'fabNew'].map($);
 		$('dialogTitle').textContent = title;
 		let bodyEl = $('dialogBody');
 		bodyEl.textContent = '';
@@ -1585,6 +1619,7 @@ function ask({title, body, actions, cancel, focus, ready}) {
 		let opener = document.activeElement;
 		let done = key => {
 			scrim.hidden = true;
+			behind.forEach(e => e.inert = false);
 			document.removeEventListener('keydown', onKey, true);
 			if (opener && opener.focus && opener.isConnected)
 				opener.focus();
@@ -1609,6 +1644,8 @@ function ask({title, body, actions, cancel, focus, ready}) {
 		if (ready)
 			ready(buttons, done);
 		document.addEventListener('keydown', onKey, true);
+		// out of reach, by keyboard too, while the question is asked
+		behind.forEach(e => e.inert = true);
 		scrim.hidden = false;
 		let primary = focus || row.querySelector('button.primary:not(:disabled)') || last;
 		if (primary)
@@ -1985,11 +2022,17 @@ $('setupCancel').addEventListener('click', () => {
 	render();
 });
 $('setupRetry').addEventListener('click', () => useGrant(grant));
+window.addEventListener('pagehide', flushDraft);
+document.addEventListener('visibilitychange', () => {
+	if (document.hidden)
+		flushDraft();
+});
 document.addEventListener('keydown', e => {
 	let ctrl = (e.ctrlKey || e.metaKey) && ! e.altKey;
 	if (ctrl && (e.key == 's' || e.key == 'S')) {
 		e.preventDefault();
-		save();
+		if ($('dialog').hidden)
+			save();
 	} else if (ctrl && (e.key == 'k' || e.key == 'K') && grant != null && ! $('panes').hidden && $('dialog').hidden
 			&& ! (phone.matches && $('app').className != 'show-list')) {
 		e.preventDefault();
