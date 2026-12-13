@@ -1706,7 +1706,7 @@ function shownFolder() {
 
 // A new folder, at the top or in another (parent, a tree's node): in another, its name is the other's, a slash, then its
 // own, as Bitwarden nests folders. A write reported as failed may have landed: on the retry, or on making it again, the
-// folder is there already.
+// folder is there already. The other, deleted on another device meanwhile, is told, and nothing is made.
 async function makeFolder(parent) {
 	if (saving || vault == null)
 		return;
@@ -1718,11 +1718,18 @@ async function makeFolder(parent) {
 	if (parent)
 		openFolders.add(String(parent.folder.id));
 	await changeFolders(doc => {
+		if (doc.folders.some(f => f != null && f.id === made.id))
+			return;
 		// in the other as it is named now: another device may have renamed it meanwhile
 		let now = parent ? doc.folders.find(f => f != null && f.id === parent.folder.id && typeof f.name == 'string') : null;
+		if (parent && now == null)
+			throw new Error(t('folderChanged', parent.label));
 		made.name = now ? now.name + name.substring(parent.name.length) : name;
-		if (! doc.folders.some(f => f != null && (f.id === made.id || f.name === made.name)))
-			doc.folders.push(made);
+		if (doc.folders.some(f => f != null && f.name === made.name))
+			return;
+		if (Types.utf8Length(made.name) > Types.LIMIT.short)
+			throw new Error(t('tooLong', Types.LIMIT.short));
+		doc.folders.push(made);
 	});
 }
 
@@ -1750,6 +1757,9 @@ async function renameFolder(node) {
 		return;
 	await changeFolders(doc => {
 		let now = folderTree(doc.folders).of(node.folder.id);
+		// renamed already: a write reported as failed landed
+		if (now != null && now.name === name)
+			return;
 		if (now == null || now.name !== old)
 			throw new Error(t('folderChanged', node.label));
 		let renamed = new Map();
