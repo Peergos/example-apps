@@ -399,7 +399,7 @@ async function loadFolder(dir) {
 	folder.subs = subs;
 	subs.forEach(folderOf);
 	folder.listed = true;
-	notes = kept.filter(n => folders.has(n.dir) || isDirty(n));
+	notes = kept.filter(n => folders.has(n.dir) || isDirty(n) || n.landing != null);
 	if (current != null && ! notes.includes(current))
 		current = null;
 	while (! folders.has(here))
@@ -683,12 +683,13 @@ async function save() {
 			}
 			let replaced = null;
 			if (target != n.name) {
-				n.landing = join(n.dir, target);
 				if (there == null || ! rich) {
 					if (await exists(join(n.dir, target)))
 						throw new UserError(t('alreadyInFolder', target));
 					replaced = there == null ? null : fileOf(n);
+					n.landing = join(n.dir, target);
 				} else {
+					n.landing = join(n.dir, target);
 					// the file has its new name now, whatever becomes of the write: a listing or a retry finds it by it
 					await renameFile(fileOf(n), target);
 					n.name = target;
@@ -717,6 +718,9 @@ async function save() {
 		return true;
 	} catch (e) {
 		notice(e instanceof UserError ? e.message : t('couldNotSave', e.message));
+		// a listing made meanwhile left out the file it was to have, which may be another's: listed again
+		if (n.landing != null)
+			listAgain(parentOf(n.landing)).then(() => render(), () => {});
 		return false;
 	} finally {
 		n.landing = null;
@@ -907,9 +911,12 @@ async function askMove(n) {
 	} finally {
 		n.landing = null;
 		busy = false;
-		try {
-			await listAgain(from);
-		} catch (e) {}
+		// both: a listing made meanwhile left out the file it was to have, or the note, with the folder it left
+		for (let dir of [from, to]) {
+			try {
+				await listAgain(dir);
+			} catch (e) {}
+		}
 		render();
 	}
 }
