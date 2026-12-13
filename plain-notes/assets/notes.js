@@ -39,7 +39,8 @@ const ICONS = {
 let grant = null;       // {grantId, write, path}
 let rich = null;        // the listing gives times and sizes, and the folder API renames and moves; null until seen
 let folders = new Map();  // by path in the grant, '' for its own: {subs: paths of the folders in it, listed, loading}
-let notes = [];         // in every folder listed; a note's dir is the path of the folder it is in
+let notes = [];         // in every folder listed; a note's dir is the path of the folder it is in, its landing the path
+                        // of the file a save or move under way is giving it
 let here = '';          // the folder the list shows
 let current = null;
 let busy = false;       // a save, delete or move under way
@@ -204,12 +205,12 @@ function listedNote(file, dir) {
 	let title = titleOf(file.name);
 	return {dir: dir, name: file.name, savedTitle: title, title: title, savedBody: '', body: '', raw: null, eol: '\n',
 		loaded: false, loading: null, modified: file.modified ? new Date(file.modified) : null, stamp: file.modified || null,
-		size: file.size};
+		size: file.size, landing: null};
 }
 
 function newNote(dir, title) {
 	return {dir: dir, name: null, savedTitle: '', title: title || '', savedBody: '', body: '', raw: '', eol: '\n',
-		loaded: true, loading: null, modified: null, stamp: null, size: 0};
+		loaded: true, loading: null, modified: null, stamp: null, size: 0, landing: null};
 }
 
 function isDirty(n) {
@@ -370,7 +371,9 @@ async function loadFolder(dir) {
 		let n = byName.get(f.name);
 		byName.delete(f.name);
 		if (n == null) {
-			kept.push(listedNote(f, dir));
+			// the file a save or move under way is giving a note: that note's, which takes the name when it ends
+			if (! notes.some(m => m.landing == join(dir, f.name)))
+				kept.push(listedNote(f, dir));
 			continue;
 		}
 		// changed elsewhere since it was read: read it again, unless it is being edited. One just saved here has no time
@@ -385,7 +388,7 @@ async function loadFolder(dir) {
 		kept.push(n);
 	}
 	for (let n of byName.values())
-		if (isDirty(n))
+		if (isDirty(n) || n.landing != null)
 			kept.push(n);
 	let folder = folders.get(dir);
 	let subs = listed.subs.map(s => join(dir, s.name)).sort((a, b) => collator.compare(baseOf(a), baseOf(b)));
@@ -661,6 +664,7 @@ async function save() {
 			// a PUT replaces what is there, so first make sure nothing is
 			if (await exists(join(n.dir, target)))
 				throw new UserError(t('alreadyInFolder', target));
+			n.landing = join(n.dir, target);
 			await writeFile(join(n.dir, target), text);
 		} else {
 			// saved from somewhere else since it was opened?
@@ -679,6 +683,7 @@ async function save() {
 			}
 			let replaced = null;
 			if (target != n.name) {
+				n.landing = join(n.dir, target);
 				if (there == null || ! rich) {
 					if (await exists(join(n.dir, target)))
 						throw new UserError(t('alreadyInFolder', target));
@@ -714,6 +719,7 @@ async function save() {
 		notice(e instanceof UserError ? e.message : t('couldNotSave', e.message));
 		return false;
 	} finally {
+		n.landing = null;
 		busy = false;
 		sortNotes();
 		render();
@@ -736,6 +742,7 @@ async function saveBeside(n, typed, text) {
 	let taken = takenIn(n.dir), title;
 	while (await exists(join(n.dir, (title = freeTitle(titleToSave(n, typed.title), taken)) + EXT)))
 		taken.add((title + EXT).toLowerCase());
+	n.landing = join(n.dir, title + EXT);
 	await writeFile(join(n.dir, title + EXT), text);
 	let theirs = listedNote({name: n.name, modified: new Date().toISOString(), size: null}, n.dir);
 	notes.push(theirs);
@@ -869,20 +876,25 @@ async function askMove(n) {
 			// name back
 			let own = n.name;
 			if (name != own) {
+				n.landing = join(from, name);
 				await renameFile(fileOf(n), name);
 				takeName(n, name);
 			}
+			n.landing = join(to, name);
 			try {
 				await moveFile(fileOf(n), grant, grant, to);
 			} catch (e) {
-				if (n.name != own)
+				if (n.name != own) {
+					n.landing = join(from, own);
 					await renameFile(fileOf(n), own).then(() => takeName(n, own), () => {});
+				}
 				throw e;
 			}
 		} else {
 			// copied, then removed - only once the copy is there, so a failure leaves a duplicate, not a loss
 			if (await exists(join(to, name)))
 				throw new UserError(t('alreadyInFolder', name));
+			n.landing = join(to, name);
 			await writeFile(join(to, name), await readBytes(fileOf(n)));
 			await deleteFile(fileOf(n));
 		}
@@ -893,6 +905,7 @@ async function askMove(n) {
 	} catch (e) {
 		notice(e instanceof UserError ? e.message : t('couldNotMove', n.savedTitle, e.message));
 	} finally {
+		n.landing = null;
 		busy = false;
 		try {
 			await listAgain(from);
