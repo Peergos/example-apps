@@ -7,10 +7,13 @@
 <link rel="stylesheet" href="passwords.css">
 </head>
 <body>
-<div id="app" class="show-list">
+<div id="app" class="show-home">
 	<header class="bar">
 		<!-- Peergos' window already shows the app's name, so here it is for screen readers only -->
 		<h1 class="sr" data-i18n="appName">Passwords</h1>
+		<button type="button" class="quiet icon wide-only" id="sidebarButton" aria-controls="nav">
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+		</button>
 		<div class="search">
 			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.2-4.2"/></svg>
 			<input id="search" type="search" placeholder="Search" aria-label="Search" data-i18n-placeholder="search" data-i18n-aria="searchItems" autocomplete="off">
@@ -54,13 +57,34 @@
 	</section>
 
 	<div id="panes" class="panes" hidden>
-		<section id="list" class="pane list" aria-label="Items" data-i18n-aria="items">
-			<div class="filters">
-				<select id="typeFilter" aria-label="Type" data-i18n-aria="type"></select>
-				<select id="folderFilter" aria-label="Folder" data-i18n-aria="folder"></select>
-				<button type="button" class="quiet icon" id="foldersButton" aria-label="Folders" title="Folders" data-i18n-label="folders">
-					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+		<nav id="nav" class="pane nav" aria-label="Sidebar" data-i18n-aria="sidebar"></nav>
+		<div id="sideHandle" class="side-handle" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="nav" aria-label="Resize the sidebar" data-i18n-aria="resizeSidebar"></div>
+		<section id="list" class="pane list" aria-labelledby="listTitle">
+			<div class="list-head">
+				<button type="button" class="quiet icon back" id="listBack" aria-label="Back" title="Back" data-i18n-label="back">
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
 				</button>
+				<div class="list-titles">
+					<div id="crumbs" class="crumbs" hidden></div>
+					<h2 id="listTitle"></h2>
+				</div>
+				<div class="menu-wrap" id="folderWrap" hidden>
+					<button type="button" class="quiet icon" id="folderButton" aria-expanded="false" aria-label="Folder actions" title="Folder actions" data-i18n-label="folderActions">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg>
+					</button>
+					<div id="folderMenu" class="menu" hidden>
+						<button type="button" id="menuNewInside" data-i18n="newFolderInside">New folder inside</button>
+						<button type="button" id="menuRename" data-i18n="rename">Rename</button>
+						<button type="button" id="menuDelete" data-i18n="delete">Delete</button>
+					</div>
+				</div>
+			</div>
+			<div class="list-tools">
+				<span id="listCount" class="count"></span>
+				<select id="sort" aria-label="Sort" data-i18n-aria="sort">
+					<option value="name" data-i18n="sortName">By name</option>
+					<option value="changed" data-i18n="sortChanged">Recently changed</option>
+				</select>
 			</div>
 			<ul id="items" class="items"></ul>
 		</section>
