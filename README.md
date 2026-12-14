@@ -90,7 +90,7 @@ Block-style editor. Edit .note files
 
 ## Plain Notes
 
-Plain text notes, each a .txt file in a folder of your Drive that you choose once in Peergos' folder picker - so the notes can be shared, synced to your devices and opened in other apps. A note's title is its file name. Needs no manifest permission: the picker is the consent. Rename and move keep a note's sharing on a Peergos with the folder API's rename and move; on an older one a rename is a copy and a delete. Its text follows the Peergos language (`lang` param, else `navigator.language`); the strings are in `assets/i18n.js`.
+Plain text notes, each a .txt file in a folder of your Drive that you choose once in Peergos' folder picker, or in a folder inside it - so the notes can be shared, synced to your devices and opened in other apps. A note's title is its file name, and the folders inside are a tree in the sidebar, where new ones are made and notes moved to; the search covers every folder, and Enter on a title no note has makes that note. A name Windows or Android can't take is flagged, as folder sync leaves it out there. Needs no manifest permission: the picker is the consent. Rename and move keep a note's sharing on a Peergos with the folder API's rename and move; on an older one they are a copy and a delete, and no folder can be made. Its text follows the Peergos language (`lang` param, else `navigator.language`); the strings are in `assets/i18n.js`.
 
 ## Passwords
 

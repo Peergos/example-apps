@@ -35,6 +35,8 @@
 	--pg-disabled: #a1aab0;
 	/* amber, as web-ui's pause: not an error, something still to do */
 	--pg-unsaved: #b45309;
+	--pg-tint-warn: #fdf3e2;
+	--pg-on-warn: #8a4b06;
 	--pg-scrim: rgba(8, 15, 20, .55);
 	--pg-shadow-dialog: 0 18px 48px rgba(0, 0, 0, .4);
 	--radius-control: 8px;
@@ -60,6 +62,8 @@
 	--pg-on-primary: #283744;
 	--pg-disabled: #70808f;
 	--pg-unsaved: #fbbf24;
+	--pg-tint-warn: #4a3517;
+	--pg-on-warn: #fbbf24;
 	--pg-scrim: rgba(0, 0, 0, .65);
 	--pg-shadow-dialog: 0 18px 48px rgba(0, 0, 0, .55);
 	color-scheme: dark;
@@ -103,16 +107,18 @@ button.primary:disabled { color: var(--pg-muted); background: var(--pg-track); b
 button.quiet { color: var(--pg-muted); border-color: transparent; }
 button.danger { color: var(--pg-on-error); border-color: transparent; }
 button.danger-outline { color: var(--pg-on-error); border-color: var(--pg-on-error); }
-button.toggle[aria-pressed="true"] { color: var(--pg-on-ok); background: var(--pg-tint-ok); border-color: transparent; }
+button.small { min-height: 32px; padding: 5px 12px; font-size: 13px; }
 /* an icon-only button is square; its name is in aria-label, and in the title tooltip for a mouse */
 button.icon { width: 40px; padding: 0; }
 /* a hover state only where something can hover: on a touch screen it sticks after a tap */
 @media (hover: hover) {
 	button:not(:disabled):hover { background: var(--bg-2); }
 	button.primary:not(:disabled):hover { background: var(--pg-primary-hover); border-color: var(--pg-primary-hover); }
-	button.danger:not(:disabled):hover, button.danger-outline:not(:disabled):hover, .entry .delete:hover { color: var(--pg-on-error); background: var(--pg-tint-error); }
-	button.toggle[aria-pressed="true"]:hover { background: var(--pg-tint-ok); }
-	.entry:not(.current):hover { background: var(--bg-2); }
+	button.danger:not(:disabled):hover, button.danger-outline:not(:disabled):hover { color: var(--pg-on-error); background: var(--pg-tint-error); }
+	.side button:not(:disabled):hover { background: var(--bg); }
+	.entry:not(.current) .open:hover { background: var(--bg); }
+	.tree-row:not([aria-selected="true"]):hover { background: var(--bg); }
+	.twist:not(:empty):hover { color: var(--color); background: var(--pg-track); }
 }
 @media (pointer: coarse) {
 	button { min-height: 44px; }
@@ -120,7 +126,7 @@ button.icon { width: 40px; padding: 0; }
 }
 
 /* web-ui's .pg-input */
-input, textarea {
+input, textarea, select {
 	width: 100%;
 	min-width: 0;
 	min-height: 40px;
@@ -133,65 +139,165 @@ input, textarea {
 	border-radius: var(--radius-field);
 }
 input::placeholder, textarea::placeholder { color: var(--pg-muted); }
-input:focus, textarea:focus { outline: none; border-color: var(--green-500); box-shadow: 0 0 0 3px var(--pg-tint-ok); }
-input.bad, input.bad:focus { border-color: var(--pg-on-error); box-shadow: 0 0 0 3px var(--pg-tint-error); }
+input:focus, textarea:focus, select:focus { outline: none; border-color: var(--green-500); box-shadow: 0 0 0 3px var(--pg-tint-ok); }
+input.bad, input.bad:focus, textarea.bad, textarea.bad:focus { border-color: var(--pg-on-error); box-shadow: 0 0 0 3px var(--pg-tint-error); }
+kbd { flex: none; padding: 1px 6px; font-family: inherit; font-size: 11px; font-weight: 600; line-height: 1.6; color: var(--pg-muted); border: 1px solid var(--border-color); border-radius: 5px; white-space: nowrap; }
+mark { color: inherit; background: var(--pg-tint-warn); border-radius: 2px; }
 
-/* the two panes, as the Address Book lays out a list and what is open in it */
-.panes { display: grid; grid-template-columns: 320px minmax(0, 1fr); height: 100vh; min-height: 480px; }
+/* the folders, a folder's notes and the note, the note taking what the others leave; the folders as wide as their edge
+   was dragged (--side-width, which the app sets), else --side-preset */
+.panes { --rail: 60px; --side-preset: 250px; --side: var(--side-width, var(--side-preset)); --list: 340px;
+	position: relative; display: grid; grid-template-columns: var(--side) var(--list) minmax(0, 1fr); height: 100vh; min-height: 480px; }
+.panes.railed { --side: var(--rail); }
+@media (min-width: 761px) and (max-width: 1099px) {
+	.panes { --side-preset: 224px; --list: 300px; }
+}
+@media (min-width: 761px) and (max-width: 900px) {
+	.panes { --list: 280px; }
+}
 .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
-.list { border-right: 1px solid var(--pg-track); }
-.detail { overflow-y: auto; }
-.pane-head { display: flex; align-items: center; gap: 8px; min-height: 60px; padding: 10px 16px; }
-.pane-head h2 { flex: 1; margin: 0; font-size: 16px; font-weight: 600; }
-.search { padding: 0 16px 8px; }
-.read-only { margin: 0 16px 8px; padding: 8px 12px; font-size: 13px; color: var(--pg-muted); background: var(--pg-surface-2); border-radius: var(--radius-field); }
-.notes { flex: 1 1 auto; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 0 8px 8px; display: flex; flex-direction: column; gap: 2px; }
-.notes .empty { padding: 24px 8px; text-align: center; color: var(--pg-muted); }
+/* the sidebar's edge, which drags its width: from its line into the list, clear of the sidebar's scrollbar */
+.side-handle { position: absolute; top: 0; bottom: 0; left: calc(var(--side) - 1px); z-index: 2; width: 7px;
+	cursor: col-resize; touch-action: none; }
+.side-handle::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 3px; transition: background-color .12s; }
+.side-handle:focus-visible { outline: none; }
+.side-handle:focus-visible::after, .resizing .side-handle::after { background: var(--green-500); }
+@media (hover: hover) {
+	.side-handle:hover::after { background: var(--green-500); }
+}
+@media (pointer: coarse) {
+	.side-handle { left: calc(var(--side) - 10px); width: 19px; }
+	.side-handle::after { left: 8px; }
+}
+/* while it is dragged, the pointer keeps its look over whatever it passes, and nothing is selected */
+.resizing, .resizing * { cursor: col-resize !important; user-select: none; }
 
-/* a note in the list: the row, and its delete, share the selection colour web-ui's lists use */
-.entry { display: flex; align-items: center; gap: 2px; padding-right: 4px; border-radius: var(--radius-control); }
-.entry.current { background: var(--pg-tint-ok); }
-.entry .open { display: flex; align-items: center; justify-content: flex-start; gap: 12px; flex: 1; min-width: 0; min-height: 44px; padding: 8px 10px; font-size: 15px; font-weight: 400; text-align: left; color: inherit; background: none; border: 0; white-space: normal; }
-.entry .open:focus-visible { outline-offset: -2px; }
-.entry.current .open { color: var(--pg-on-ok); font-weight: 600; }
-.entry .names { flex: 1; min-width: 0; }
-.entry .name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.entry .sub { display: block; font-size: 13px; font-weight: 400; color: var(--pg-muted); }
-.entry.current .sub { color: inherit; }
-.dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--pg-unsaved); }
-/* a row's delete is there where it can be reached: on hover or focus, on the open note, and always on a
-   touch screen, which has no hover */
-.entry .delete { visibility: hidden; flex: none; }
-.entry:hover .delete, .entry:focus-within .delete, .entry.current .delete { visibility: visible; }
-@media (hover: none) { .entry .delete { visibility: visible; } }
-
-.folder { display: flex; align-items: center; gap: 8px; padding: 10px 8px 10px 16px; border-top: 1px solid var(--pg-track); color: var(--pg-muted); font-size: 13px; }
-.folder > svg { width: 16px; height: 16px; flex: none; }
+/* the sidebar: the folder Peergos gave the app and the folders in it, as a tree; where it is in the Drive, at its foot */
+.side { background: var(--bg-2); border-right: 1px solid var(--pg-track); }
+.side-head { display: flex; align-items: center; gap: 2px; min-height: 56px; padding: 8px 6px 4px 16px; }
+.side-label { flex: 1; min-width: 0; margin: 0; font-size: 11.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--pg-muted); }
+.side-head button.icon { width: 34px; min-height: 34px; }
+.tree { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0 8px 12px; list-style: none; }
+.tree-row { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 4px 10px 4px 4px; font-size: 14px; line-height: 1.3;
+	border-radius: var(--radius-control); cursor: pointer; user-select: none; transition: background-color .12s, color .12s; }
+.tree-row:focus-visible { outline: 2px solid var(--green-500); outline-offset: -2px; }
+.tree-row .folder-icon { width: 16px; height: 16px; flex: none; color: var(--pg-muted); }
+.tree-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-row[aria-selected="true"] { color: var(--pg-on-ok); font-weight: 600; background: var(--pg-tint-ok); }
+.tree-row[aria-selected="true"] .folder-icon, .tree-row[aria-selected="true"] .count { color: var(--pg-on-ok); }
+/* each level indented, up to five, so a deep folder keeps room for its name */
+.tree .l1 { padding-left: 18px; }
+.tree .l2 { padding-left: 32px; }
+.tree .l3 { padding-left: 46px; }
+.tree .l4 { padding-left: 60px; }
+.twist { display: grid; place-items: center; width: 20px; height: 20px; flex: none; color: var(--pg-muted); border-radius: 4px; transition: background-color .12s, color .12s; }
+.twist svg { width: 14px; height: 14px; }
+[aria-expanded="true"] > .twist svg { transform: rotate(90deg); }
+.count { flex: none; font-size: 12.5px; font-weight: 400; color: var(--pg-muted); font-variant-numeric: tabular-nums; }
+.side-foot { display: flex; align-items: center; gap: 8px; padding: 8px 6px 8px 16px; border-top: 1px solid var(--pg-track); color: var(--pg-muted); font-size: 13px; }
+.side-foot > svg { width: 16px; height: 16px; flex: none; }
 .folder-path { flex: 1; display: flex; justify-content: flex-start; gap: 0; min-width: 0; min-height: 0; padding: 0; font-size: 13px; font-weight: 400; text-align: left; color: inherit; border: 0; }
 /* the head gives way first, so the folder's own name is only cut when it alone is longer than the row */
 .path-head { flex: 0 999 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .path-tail { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .folder-path.open { display: block; white-space: normal; overflow-wrap: anywhere; }
 .folder-path.open .path-head, .folder-path.open .path-tail { overflow: visible; text-overflow: clip; white-space: normal; }
+.side-foot button.icon { width: 34px; min-height: 34px; }
+@media (hover: hover) {
+	.folder-path:not(:disabled):hover { color: var(--color); background: none !important; }
+}
+@media (pointer: coarse) {
+	.tree-row { min-height: 44px; }
+	.side-head button.icon, .side-foot button.icon { width: 44px; min-height: 44px; }
+}
+/* folded to a rail: the sidebar's buttons, one under another */
+@media (min-width: 761px) {
+	.railed .side-head { flex-direction: column; padding: 8px 0; }
+	.railed #railButton { order: -1; }
+	.railed .side-label, .railed .tree, .railed .folder-path, .railed .side-foot > svg { display: none; }
+	.railed .side-foot { flex-direction: column; margin-top: auto; padding: 8px 0; border-top: 0; }
+}
 
-.detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 60px; padding: 10px 16px 10px 24px; border-bottom: 1px solid var(--pg-track); }
+/* a folder's notes: its name, how many and their order, the search, then the notes */
+.list { border-right: 1px solid var(--pg-track); background: var(--bg-2); }
+.list-head { display: flex; align-items: flex-start; gap: 8px; padding: 14px 12px 4px 16px; }
+.list-head h2 { flex: 1; min-width: 0; margin: 0; padding-top: 8px; font-size: 18px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere;
+	display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.list-tools { display: flex; align-items: center; gap: 8px; padding: 0 12px 8px 16px; }
+.list-tools .count { flex: 1; font-size: 13px; }
+.list-tools select { width: auto; min-height: 32px; padding: 4px 8px; font-size: 13px; color: var(--pg-muted); background: transparent; border-color: transparent; }
+.search { position: relative; display: flex; align-items: center; margin: 0 12px 8px; }
+.search > svg { position: absolute; left: 12px; width: 16px; height: 16px; color: var(--pg-muted); pointer-events: none; }
+.search input { padding-left: 36px; padding-right: 64px; background: var(--bg); }
+.search kbd { position: absolute; right: 10px; pointer-events: none; }
+/* typed in, the field has the browser's own clear button there */
+.search input:not(:placeholder-shown) ~ kbd { display: none; }
+.read-only { margin: 0 12px 8px; padding: 8px 12px; font-size: 13px; color: var(--pg-muted); background: var(--pg-surface-2); border-radius: var(--radius-field); }
+.notes { flex: 1 1 auto; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 0 8px 12px; display: flex; flex-direction: column; gap: 2px; }
+.notes .empty { padding: 24px 8px; text-align: center; color: var(--pg-muted); }
+/* a note: its title on one line, how it begins on two, then when it changed */
+.entry .open { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 2px; width: 100%; min-height: 44px;
+	padding: 9px 12px; font-size: 15px; font-weight: 400; line-height: 1.35; text-align: left; color: inherit; background: none; border: 0;
+	border-radius: var(--radius-control); white-space: normal; }
+.entry .open:focus-visible { outline-offset: -2px; }
+.entry.current .open { background: var(--pg-tint-ok); }
+.entry .name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.entry.current .name { color: var(--pg-on-ok); }
+.entry .excerpt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13.5px; color: var(--pg-muted); overflow-wrap: anywhere; }
+.entry .sub { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12.5px; color: var(--pg-muted); }
+.entry .sub > span { white-space: nowrap; }
+.entry .sub .in { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.entry .sync { display: inline-flex; color: var(--pg-on-warn); }
+.entry .sync svg { width: 14px; height: 14px; }
+/* the row that makes a note from what was searched */
+.entry.make .open { flex-direction: row; align-items: center; gap: 10px; color: var(--pg-on-ok); }
+.entry.make .name { flex: 1; font-weight: 400; color: inherit; white-space: normal; overflow-wrap: anywhere; }
+.entry.make .name strong { font-weight: 600; }
+.make-icon { width: 18px; height: 18px; flex: none; }
+.dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--pg-unsaved); }
+
+/* the note: its status, Save and its menu; then its title, as a heading, and its text, which takes the rest */
+.detail { background: var(--bg); }
+#editor { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.detail-head { display: flex; align-items: center; gap: 8px; min-height: 60px; padding: 10px 12px 10px 24px; border-bottom: 1px solid var(--pg-track); }
 .status { flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--pg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status .tick { width: 16px; height: 16px; flex: none; color: var(--green-500); }
-#deleteButton { margin-left: auto; }
 .back { display: none !important; }
-.content { width: 100%; max-width: 820px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 20px; }
-.label { display: block; margin: 0 0 6px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--pg-muted); }
-.label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
-.label-row .label { margin: 0; }
-.title { min-height: 48px; font-size: 20px; font-weight: 600; }
-.hint { margin: 6px 2px 0; font-size: 13px; color: var(--pg-muted); overflow-wrap: anywhere; }
+.content { flex: 1 1 auto; min-height: 0; overflow-y: auto; width: 100%; max-width: 860px; margin: 0 auto; padding: 24px 32px; display: flex; flex-direction: column; gap: 12px; }
+.title { flex: none; min-height: 0; padding: 4px 0; font-size: 26px; font-weight: 600; line-height: 1.3; resize: none; overflow: hidden; background: none; border: 0; border-radius: 0; }
+.title:focus { box-shadow: none; }
+.title.bad, .title.bad:focus { box-shadow: none; text-decoration: underline wavy var(--pg-on-error); text-underline-offset: 6px; }
+.hint { margin: 0; font-size: 13px; color: var(--pg-muted); overflow-wrap: anywhere; }
 .hint.bad { color: var(--pg-on-error); }
-/* the text fills the window, and scrolls inside itself */
-.body { display: block; height: max(260px, calc(100vh - 300px)); padding: 14px 16px; resize: none; overflow: auto; font-size: 16px; line-height: 1.6; white-space: pre-wrap; }
+.hint.warn-text { color: var(--pg-on-warn); }
+.warn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 12px; font-size: 13.5px; line-height: 1.45; color: var(--pg-on-warn); background: var(--pg-tint-warn); border-radius: var(--radius-field); }
+.warn > svg { width: 18px; height: 18px; flex: none; }
+/* the characters a name can't have, each plain to see however small */
+.warn strong, .hint strong { padding: 0 4px; font-family: ui-monospace, monospace; border: 1px solid currentColor; border-radius: 4px; }
+.warn > span { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.warn button { color: inherit; border-color: currentColor; white-space: normal; text-align: left; }
+/* the text fills the note's room, and scrolls inside itself */
+.body { display: block; flex: 1 1 auto; min-height: 220px; padding: 14px 16px; resize: none; overflow: auto; font-size: 16px; line-height: 1.6; white-space: pre-wrap; }
 .body.nowrap { white-space: pre; }
+
+/* the note's menu, and on a phone the folder's */
+.menu-wrap { position: relative; }
+.menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; min-width: 240px; max-width: min(340px, calc(100vw - 24px)); padding: 6px; display: flex; flex-direction: column;
+	background: var(--bg); border: 1px solid var(--border-color); border-radius: var(--radius-field); box-shadow: var(--pg-shadow-dialog); }
+.menu button { justify-content: flex-start; gap: 10px; border: 0; font-weight: 400; text-align: left; white-space: normal; }
+.menu button > span:first-of-type { flex: 1; }
+.menu button.danger { color: var(--pg-on-error); }
+.menu-file { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--pg-track); font-size: 13.5px; overflow-wrap: anywhere; }
+.menu-file .label { font-size: 11.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--pg-muted); }
+.muted { color: var(--pg-muted); }
+.switch { position: relative; flex: none; width: 32px; height: 18px; border-radius: 9px; background: var(--pg-track); transition: background-color .12s; }
+.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--bg); box-shadow: 0 1px 2px rgba(0, 0, 0, .3); transition: transform .12s; }
+[aria-checked="true"] > .switch { background: var(--pg-primary); }
+[aria-checked="true"] > .switch::after { transform: translateX(14px); }
 
 .setup { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 48px 16px; }
 .empty-box { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 520px; margin: 64px auto; padding: 32px 24px; text-align: center; border: 1px dashed var(--border-color); border-radius: var(--radius-container); }
+.detail > .empty-box { margin: 64px 24px; align-self: center; }
 .empty-box h1 { margin: 0; font-size: 18px; font-weight: 600; }
 .empty-box p { margin: 0; color: var(--pg-muted); font-size: 14px; line-height: 1.55; }
 .empty-box p.small { font-size: 13px; }
@@ -199,31 +305,77 @@ input.bad, input.bad:focus { border-color: var(--pg-on-error); box-shadow: 0 0 0
 .empty-mark svg { width: 24px; height: 24px; }
 .row-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 8px; }
 
+.fab, .phone-only { display: none !important; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.toast { position: fixed; bottom: 16px; left: 50%; z-index: 20; max-width: calc(100% - 32px); padding: 10px 16px; font-size: 14px; color: var(--bg); background: var(--color); border-radius: var(--radius-control); box-shadow: 0 4px 16px rgba(0, 0, 0, .2); transform: translateX(-50%); }
+.toast { position: fixed; bottom: 16px; left: 50%; z-index: 30; width: max-content; max-width: calc(100% - 32px); padding: 10px 16px; font-size: 14px; overflow-wrap: anywhere; color: var(--bg); background: var(--color); border-radius: var(--radius-control); box-shadow: 0 4px 16px rgba(0, 0, 0, .2); transform: translateX(-50%); pointer-events: none; }
 
-/* web-ui's .pg-dialog */
-.scrim { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--pg-scrim); }
-.dialog { display: flex; flex-direction: column; width: 480px; max-width: 100%; max-height: 100%; overflow-y: auto; background: var(--bg); color: var(--color); border: 1px solid var(--border-color); border-radius: var(--radius-container); box-shadow: var(--pg-shadow-dialog); }
-.dialog h2 { margin: 0; padding: 18px 20px 6px; font-size: 18px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
-.dialog-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 20px; color: var(--pg-muted); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+/* web-ui's .pg-dialog; a long one scrolls between its title and its buttons */
+.scrim { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; padding: 16px; background: var(--pg-scrim); }
+.dialog { display: flex; flex-direction: column; width: 480px; max-width: 100%; max-height: 100%; overflow: hidden; background: var(--bg); color: var(--color); border: 1px solid var(--border-color); border-radius: var(--radius-container); box-shadow: var(--pg-shadow-dialog); }
+.dialog h2 { flex: none; margin: 0; padding: 18px 20px 6px; font-size: 18px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 8px 20px; color: var(--pg-muted); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.dialog-body > * { flex-shrink: 0; }
 .dialog-body p { margin: 0; }
 .dialog-body strong { color: var(--color); font-weight: 600; }
 .dialog-body .note { padding: 10px 12px; color: var(--color); background: var(--pg-surface-2); border-radius: var(--radius-field); }
+.dialog .actions { flex: none; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 20px 16px; }
 .actions .spacer { flex: 1 1 auto; }
+/* the folders a note can move to, as the tree has them */
+.choices { display: flex; flex-direction: column; gap: 2px; }
+.choice { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 10px; color: var(--color); border-radius: var(--radius-control); cursor: pointer; }
+.choice input { width: 18px; height: 18px; min-height: 0; margin: 0; padding: 0; flex: none; accent-color: var(--pg-primary); }
+.choice svg { width: 16px; height: 16px; flex: none; color: var(--pg-muted); }
+.choice-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.choice:has(input:checked) { color: var(--pg-on-ok); font-weight: 600; background: var(--pg-tint-ok); }
+.choice:has(input:disabled) { color: var(--pg-muted); cursor: default; }
+.choice.l1 { padding-left: 24px; }
+.choice.l2 { padding-left: 38px; }
+.choice.l3 { padding-left: 52px; }
+.choice.l4 { padding-left: 66px; }
 
-/* on a phone, one pane at a time, as the Address Book does */
+@media (prefers-reduced-motion: reduce) {
+	.tree-row, .twist, .side-handle::after, .switch, .switch::after { transition: none; }
+}
+
+/* on a phone, one screen at a time, each with a way back: the folders, a folder's notes, the note */
 @media (max-width: 760px) {
 	.panes { grid-template-columns: minmax(0, 1fr); }
-	.list { border-right: 0; }
-	#app.show-detail .list { display: none; }
-	#app.show-list .detail { display: none; }
-	.back { display: inline-flex !important; }
-	.detail-head { padding: 8px 12px 8px 8px; gap: 4px; }
-	.status { font-size: 13px; }
-	.content { padding: 16px; gap: 16px; }
-	.body { height: max(220px, calc(100vh - 290px)); }
+	.side, .list { border-right: 0; }
+	.side-handle, .wide-only, #railButton { display: none !important; }
+	.phone-only:not([hidden]) { display: inline-flex !important; }
+	#app.show-side .list, #app.show-side .detail, #app.show-list .side, #app.show-list .detail, #app.show-detail .side, #app.show-detail .list { display: none; }
+	.back:not([hidden]) { display: inline-flex !important; }
+	.side-head { min-height: 60px; padding: 10px 8px 4px 16px; }
+	.side-label { font-size: 13px; }
+	.tree { padding: 0 8px 16px; }
+	.tree-row { min-height: 52px; gap: 10px; font-size: 16px; }
+	.tree-row .folder-icon { width: 20px; height: 20px; }
+	.twist { width: 32px; height: 32px; }
+	.twist svg { width: 16px; height: 16px; }
+	.side-foot { padding: 8px 8px 8px 16px; }
+	.list-head { padding: 8px 4px 2px 4px; gap: 2px; }
+	.list-head h2 { padding-top: 9px; font-size: 20px; }
+	.list-head .back[hidden] + h2 { padding-left: 12px; }
+	.list-tools { padding: 0 8px 8px 16px; }
+	.search { margin: 0 12px 10px; }
+	.search input { padding-right: 12px; min-height: 44px; }
+	.notes { padding-bottom: 88px; }
+	.entry .open { min-height: 56px; padding: 10px 12px; }
+	.detail-head { min-height: 56px; padding: 8px 8px 8px 4px; gap: 4px; }
+	.status { font-size: 13px; white-space: normal; line-height: 1.25; }
+	.content { padding: 16px; gap: 10px; }
+	.title { font-size: 22px; }
+	.body { min-height: 180px; }
+	/* a menu comes up from the bottom of the screen, as a sheet */
+	.menu { position: fixed; top: auto; right: 0; bottom: 0; left: 0; z-index: 15; min-width: 0; max-width: none; padding: 8px 8px max(12px, env(safe-area-inset-bottom));
+		border-radius: var(--radius-container) var(--radius-container) 0 0; }
+	.menu button { min-height: 52px; font-size: 15px; }
+	.fab { position: fixed; right: 16px; bottom: 16px; z-index: 6; min-height: 56px; padding: 0 20px; border-radius: 16px; box-shadow: 0 6px 18px rgba(0, 0, 0, .25); }
+	#app.show-list .fab:not([hidden]) { display: inline-flex !important; }
+	.fab svg { width: 22px; height: 22px; }
+	.toast { bottom: 88px; }
+	.detail > .empty-box { margin: 32px 16px; }
 }
 /* and a dialog's buttons stack, the main one on top, where a row of them would not fit */
 @media (max-width: 480px) {
