@@ -220,7 +220,10 @@ function show({title, body, actions, cancel, wide, focus, own}) {
 			if (e.key == 'Escape') {
 				e.preventDefault();
 				e.stopPropagation();
-				done(cancel);
+				// as its button would answer: not while its check says no
+				let c = actions.find(a => a != null && a.key == cancel);
+				if (! (c && c.check && c.check() === false))
+					done(cancel);
 			} else if (e.key == 'Tab') {
 				// a radio group is one stop, at its chosen radio, as the browser's own Tab has it
 				// the body, when it scrolls, is a stop too, so the keys can scroll to what is below its last control

@@ -16,6 +16,7 @@ let nav = 'all';
 let query = '';
 let saving = false;
 let importing = false;
+let exporting = false;
 // the items whose star is being saved, whose Edit waits for a save, and those being deleted: an item view drawn
 // meanwhile shows them busy
 let starsSaving = new Set();
@@ -681,6 +682,7 @@ function renderDetail() {
 function render() {
 	if (vault == null)
 		return;
+	$('lockButton').hidden = ! Vault.isUnlocked();
 	// a vault read after a failed first one, coming back into sight or by an import, takes the error's place
 	$('loadError').hidden = true;
 	// an open item deleted on another device closes: on a phone the list comes back, not an empty pane with no way out
@@ -2298,10 +2300,13 @@ async function startExport() {
 		notice(t('exportFailed', t('offline')));
 		return;
 	}
+	if (Vault.isOn() && ! await confirmMasterPassword())
+		return;
 	let password = kind == 'kdbx' ? await askNewKdbxPassword() : null;
 	if (kind == 'kdbx' && password == null)
 		return;
 	let stamp = fileStamp();
+	exporting = true;
 	try {
 		// the vault as it is now, with what another device saved since it was read
 		notice(t('loading'), true);
@@ -2332,6 +2337,7 @@ async function startExport() {
 		}
 		endNotice(t('loading'));
 		let saved = await saveToPeergos(name, bytes);
+		exporting = false;
 		if (saved == null)
 			return;
 		if (skipped.length == 0) {
@@ -2344,6 +2350,8 @@ async function startExport() {
 			actions: [null, {key: 'ok', label: t('close'), cls: 'primary'}], cancel: 'ok'});
 	} catch (e) {
 		notice(t('exportFailed', e.message));
+	} finally {
+		exporting = false;
 	}
 }
 
@@ -2372,6 +2380,416 @@ async function askNewKdbxPassword() {
 		}}],
 		cancel: 'cancel', focus: '#kdbxNew'});
 	return key == 'save' ? box.value : null;
+}
+
+// ------------------------------------------------------------ the master password
+
+// How long the app may stand unused before it locks, on this device, as Bitwarden's web vault has it: 15 minutes unless
+// another time is chosen, or only when the app is closed or reloaded. Closing or reloading always locks it: the vault
+// key is only ever in this page's memory.
+const LOCK_AFTER = [1, 5, 15, 30, 60, 240, 'refresh'];
+
+function lockAfter() {
+	let v = Layout.get('lockAfter');
+	return LOCK_AFTER.includes(v) ? v : 15;
+}
+
+function lockLabel(v) {
+	return v == 'refresh' ? t('lockOnRefresh') : v < 60 ? t('lockMinutes', v) : t('lockHours', v / 60);
+}
+
+let lastUsed = Date.now();
+for (let type of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'input'])
+	window.addEventListener(type, () => lastUsed = Date.now(), {capture: true, passive: true});
+
+function idleTooLong() {
+	let after = lockAfter();
+	// not while the master password is being turned on, changed or off: that waits for it
+	return Vault.isUnlocked() && ! changingLock && after != 'refresh' && Date.now() - lastUsed >= after * 60000;
+}
+
+// Locking reloads the app, as Bitwarden's web vault does: nothing read while it was unlocked stays in memory, not the
+// vault, an edit, a dialog or a failed save kept to be reopened. What is being saved (attachments too), imported or
+// exported is finished first, and attachments being encrypted or decrypted stop after the one under way, with the
+// vault out of sight and reach meanwhile, only the line saying how far it has got shown; an edit not saved is lost, as
+// in Bitwarden, unless the lock was asked for, when it is asked about as leaving it is.
+let locking = false;
+async function lockNow() {
+	if (locking || ! Vault.isOn())
+		return;
+	locking = true;
+	$('app').dataset.locking = '';
+	$('app').inert = true;
+	let line = null;
+	while (saving || savesOf.size > 0 || importing || exporting || changingLock || passesUnderWay > 0) {
+		// back in sight if another notice took its place, such as a slow save's
+		if (line == null || ! line.isConnected)
+			line = notice(t('locking'), true);
+		// a question the work waits on, such as an import's file password, is answered as its Cancel would be: it
+		// can't be reached now (not one about a master password change under way, whose Cancel does nothing). Sent to
+		// the dialog, so it goes no further than the dialog's own Escape
+		if (dialogOpen)
+			$('dialogBox').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}));
+		await Vault.idle();
+		await new Promise(resolve => setTimeout(resolve, 200));
+	}
+	await Vault.idle();
+	// turned off meanwhile, here or on another device
+	if (! Vault.isOn()) {
+		locking = false;
+		delete $('app').dataset.locking;
+		$('app').inert = false;
+		if (line)
+			noticeGone(line);
+		return;
+	}
+	Vault.lock();
+	// not left in sight while the reload starts
+	document.body.style.visibility = 'hidden';
+	location.reload();
+}
+
+setInterval(() => {
+	if (idleTooLong())
+		lockNow();
+}, 10000);
+
+function showLocked() {
+	vault = null;
+	$('app').dataset.locked = '';
+	for (let id of ['panes', 'firstRun', 'loadError', 'loading'])
+		$(id).hidden = true;
+	$('lockScreen').hidden = false;
+	if (document.hasFocus())
+		$('unlockPassword').focus();
+}
+
+$('unlockPassword').parentNode.insertBefore(peek($('unlockPassword')), $('unlockError'));
+$('lockScreen').addEventListener('submit', async e => {
+	e.preventDefault();
+	let box = $('unlockPassword'), go = $('unlockButton'), say = hintLine($('unlockError')).say;
+	if (go.disabled)
+		return;
+	if (box.value == '') {
+		say(t('required'));
+		return;
+	}
+	say(null);
+	// the key takes a moment to make, longer on a phone
+	busy(go, t('unlocking'));
+	let opened = false;
+	try {
+		opened = await Vault.unlock(box.value);
+		if (! opened)
+			say(t('wrongMasterPassword'));
+	} catch (err) {
+		say(err.message);
+	} finally {
+		busy(go, null);
+	}
+	if (! opened) {
+		if (document.hasFocus()) {
+			box.focus();
+			box.select();
+		}
+		return;
+	}
+	box.value = '';
+	$('lockScreen').hidden = true;
+	delete $('app').dataset.locked;
+	lastUsed = Date.now();
+	start();
+});
+
+// While the master password is being turned on, changed or off: the app isn't locked part way through.
+let changingLock = false;
+// the passes encrypting or decrypting attachments under way, which a lock stops and waits for
+let passesUnderWay = 0;
+
+// the attachments are encrypted after the vault, with a line saying how far it has got
+async function finishLocking(justOn) {
+	let line = null;
+	passesUnderWay++;
+	try {
+		let whole = await Vault.finishLocking((done, of) => {
+			if (of > 0)
+				line = notice(t('encrypting', done, of), true);
+		}, () => locking);
+		if (line)
+			noticeGone(line);
+		if (justOn && whole)
+			notice(t('masterPasswordOn'));
+	} catch (e) {
+		if (line)
+			noticeGone(line);
+		// until closed, and not over a dialog; a Peergos too old to finish it is said as it is
+		let said = notice(e instanceof Vault.TooOld ? e.message : t('encryptingUnfinished', e.message), true,
+			{label: t('close'), run: () => noticeGone(said)});
+	} finally {
+		passesUnderWay--;
+	}
+}
+
+// a turning off cut short, here or on another device, is finished at the next unlock
+async function finishUnlocking() {
+	let line = null;
+	passesUnderWay++;
+	try {
+		let whole = await Vault.finishUnlocking((done, of) => {
+			if (of > 0)
+				line = notice(t('decrypting', done, of), true);
+		}, () => locking);
+		if (line)
+			noticeGone(line);
+		if (! whole)
+			return;
+		$('lockButton').hidden = true;
+		// not under an editor, whose draft would be drawn again
+		if (mode == 'view') {
+			vault = Vault.get();
+			render();
+		}
+		notice(t('masterPasswordOff'));
+	} catch (e) {
+		if (line)
+			noticeGone(line);
+		// until closed, and not over a dialog
+		let said = notice(t('decryptingUnfinished', e.message), true, {label: t('close'), run: () => noticeGone(said)});
+	} finally {
+		passesUnderWay--;
+	}
+}
+
+function passwordBox(id, autocomplete, submit) {
+	let box = el('input', {id, type: 'password', autocomplete});
+	box.addEventListener('keydown', e => {
+		if (e.key == 'Enter') {
+			e.preventDefault();
+			$('dialogActions').querySelector('[data-key="' + submit + '"]').click();
+		}
+	});
+	return box;
+}
+
+function labelled(box, label, extra) {
+	return el('div', {class: 'field'}, [el('label', {class: 'label', for: box.id, text: label}), box.type == 'password' ? peek(box) : box, extra]);
+}
+
+// A master password box with a button to see what is typed in it, as Bitwarden has, as the editor's password boxes
+// have; back to dots when the app is out of sight
+function peek(box) {
+	let set = showing => {
+		box.type = showing ? 'text' : 'password';
+		toggle.setAttribute('aria-label', showing ? t('hide') : t('show'));
+		toggle.title = toggle.getAttribute('aria-label');
+		toggle.replaceChild(svg(showing ? 'eyeOff' : 'eye'), toggle.firstChild);
+	};
+	let toggle = button(t('show'), {icon: 'eye', iconOnly: true, cls: 'quiet', onclick: () => set(box.type != 'text')});
+	let hide = () => box.isConnected ? set(false) : whenHidden.delete(hide);
+	whenHidden.add(hide);
+	return el('div', {class: 'with-button'}, [box, toggle]);
+}
+
+// a line under a box: a problem, or (ok) how far the work has got
+function hintLine(message = el('p', {class: 'hint bad', hidden: true})) {
+	message.say = (text, ok) => {
+		message.textContent = text || '';
+		message.hidden = text == null;
+		message.classList.toggle('bad', ! ok);
+	};
+	return message;
+}
+
+// what is wrong with a new master password and its second typing, or null; the box it is about
+function newPasswordProblem(box, again) {
+	if (box.value == '')
+		return [t('required'), box];
+	if ([...box.value].length < Lock.MIN_LENGTH)
+		return [t('masterPasswordShort', Lock.MIN_LENGTH), box];
+	if (box.value != again.value)
+		return [t('passwordsDiffer'), again];
+	return null;
+}
+
+// Runs the change while its button shows it is working; a problem is said in the dialog, which stays open for another
+// try. A wrong master password goes back to its box.
+async function lockChange(go, message, current, run) {
+	busy(go, t('working'));
+	message.say(null);
+	changingLock = true;
+	try {
+		await run();
+		return true;
+	} catch (e) {
+		message.say(e.message);
+		if (e instanceof Vault.WrongPassword && current && document.hasFocus()) {
+			current.focus();
+			current.select();
+		}
+		return false;
+	} finally {
+		changingLock = false;
+		busy(go, null);
+	}
+}
+
+// Cancel, Escape and Back do nothing while the change is being made: once sent it can't be taken back, and the dialog
+// says how it went
+function cancelLockChange() {
+	return {key: 'cancel', label: t('cancel'), check: () => ! changingLock};
+}
+
+// what was typed isn't left in the closed dialog
+function wipe(...boxes) {
+	for (let box of boxes)
+		box.value = '';
+}
+
+async function masterPasswordSettings() {
+	if (! Vault.isOn())
+		return turnOnLock();
+	// turned on from another device since this one read the vault: it is unlocked with that password first
+	if (! Vault.isUnlocked()) {
+		location.reload();
+		return;
+	}
+	let select = el('select', {id: 'lockAfter'}, LOCK_AFTER.map(v => el('option', {value: String(v), text: lockLabel(v)})));
+	select.value = String(lockAfter());
+	select.addEventListener('change', () => Layout.set('lockAfter', select.value == 'refresh' ? 'refresh' : Number(select.value)));
+	let key = await ask({title: t('masterPassword'), body: [p(t('masterPasswordOnText')),
+			labelled(select, t('lockAfter'), el('p', {class: 'hint', text: t('lockAfterHint')}))],
+		actions: [{key: 'off', label: t('turnOff'), cls: 'danger'}, null, {key: 'change', label: t('changeMasterPassword')},
+			{key: 'close', label: t('close'), cls: 'primary'}], cancel: 'close'});
+	if (key == 'change')
+		changeLock();
+	else if (key == 'off')
+		turnOffLock();
+}
+
+async function turnOnLock() {
+	let empty = vault == null || vault.items.length == 0;
+	let first = await ask({title: t('turnOnTitle'), body: [p(t('masterPasswordOffText')),
+			el('div', {class: 'warn-box'}, [svg('alert'), el('span', {text: t('masterPasswordNoRecovery')})]),
+			p(t('masterPasswordSignIn'))],
+		actions: [null, {key: 'cancel', label: t('cancel')}, empty ? null : {key: 'backup', label: t('exportBackup')},
+			{key: 'go', label: t('continue'), cls: 'primary'}].filter((a, i) => a != null || i == 0), cancel: 'cancel'});
+	if (first == 'backup')
+		return startExport();
+	if (first != 'go')
+		return;
+	if (Vault.offline()) {
+		notice(t('offline'));
+		return;
+	}
+	let box = passwordBox('newMaster', 'new-password', 'on'), again = passwordBox('newMasterAgain', 'new-password', 'on');
+	let message = hintLine();
+	let on = await ask({title: t('turnOnTitle'), body: [p(t('masterPasswordChoose', Lock.MIN_LENGTH)),
+			labelled(box, t('masterPassword')), labelled(again, t('confirmPassword'), message)],
+		actions: [null, cancelLockChange(), {key: 'on', label: t('turnOn'), cls: 'primary', check: async () => {
+			let problem = newPasswordProblem(box, again);
+			if (problem) {
+				message.say(problem[0]);
+				if (document.hasFocus())
+					problem[1].focus();
+				return false;
+			}
+			return lockChange($('dialogActions').querySelector('[data-key="on"]'), message, null, () => Vault.turnOn(box.value));
+		}}],
+		cancel: 'cancel', focus: '#newMaster'});
+	wipe(box, again);
+	if (on != 'on')
+		return;
+	lastUsed = Date.now();
+	vault = Vault.get();
+	render();
+	finishLocking(true);
+}
+
+async function changeLock() {
+	let current = passwordBox('oldMaster', 'current-password', 'change');
+	let box = passwordBox('newMaster', 'new-password', 'change'), again = passwordBox('newMasterAgain', 'new-password', 'change');
+	let message = hintLine();
+	let changed = await ask({title: t('changeMasterPassword'), body: [p(t('masterPasswordChoose', Lock.MIN_LENGTH)),
+			labelled(current, t('currentMasterPassword')), labelled(box, t('newMasterPassword')), labelled(again, t('confirmPassword'), message)],
+		actions: [null, cancelLockChange(), {key: 'change', label: t('changeMasterPassword'), cls: 'primary', check: async () => {
+			let problem = current.value == '' ? [t('required'), current] : newPasswordProblem(box, again);
+			if (problem) {
+				message.say(problem[0]);
+				if (document.hasFocus())
+					problem[1].focus();
+				return false;
+			}
+			if (Vault.offline()) {
+				message.say(t('offline'));
+				return false;
+			}
+			return lockChange($('dialogActions').querySelector('[data-key="change"]'), message, current, () => Vault.changePassword(current.value, box.value));
+		}}],
+		cancel: 'cancel', focus: '#oldMaster'});
+	wipe(current, box, again);
+	if (changed == 'change')
+		notice(t('masterPasswordChanged'));
+}
+
+async function turnOffLock() {
+	let current = passwordBox('oldMaster', 'current-password', 'off');
+	let message = hintLine();
+	let off = await ask({title: t('turnOffTitle'), body: [p(t('masterPasswordOffWarning')), labelled(current, t('masterPassword'), message)],
+		actions: [null, cancelLockChange(), {key: 'off', label: t('turnOff'), cls: 'danger-outline', check: async () => {
+			if (current.value == '') {
+				message.say(t('required'));
+				return false;
+			}
+			if (Vault.offline()) {
+				message.say(t('offline'));
+				return false;
+			}
+			let go = $('dialogActions').querySelector('[data-key="off"]');
+			return lockChange(go, message, current, () => Vault.turnOff(current.value, (done, of) => {
+				if (of > 0)
+					message.say(t('decrypting', done, of), true);
+			}).catch(e => {
+				// the encrypting it stopped goes on
+				if (Vault.unfinished() == 'locking')
+					finishLocking(false);
+				throw e;
+			}));
+		}}],
+		cancel: 'cancel', focus: '#oldMaster'});
+	wipe(current);
+	if (off != 'off')
+		return;
+	vault = Vault.get();
+	render();
+	notice(t('masterPasswordOff'));
+}
+
+// As Bitwarden asks before an export: the master password, when there is one. Whether it was typed right.
+async function confirmMasterPassword() {
+	let current = passwordBox('confirmMaster', 'current-password', 'ok');
+	let message = hintLine();
+	let key = await ask({title: t('confirmExport'), body: [p(t('confirmExportText')), labelled(current, t('masterPassword'), message)],
+		actions: [null, {key: 'cancel', label: t('cancel')}, {key: 'ok', label: t('export'), cls: 'primary', check: async () => {
+			if (current.value == '') {
+				message.say(t('required'));
+				return false;
+			}
+			let go = $('dialogActions').querySelector('[data-key="ok"]');
+			busy(go, t('working'));
+			let right = await Vault.check(current.value).catch(e => e);
+			busy(go, null);
+			if (right !== true) {
+				message.say(right instanceof Error ? right.message : t('wrongMasterPassword'));
+				if (document.hasFocus()) {
+					current.focus();
+					current.select();
+				}
+			}
+			return right === true;
+		}}],
+		cancel: 'cancel', focus: '#confirmMaster'});
+	wipe(current);
+	return key == 'ok';
 }
 
 // ------------------------------------------------------------ wiring
@@ -2586,6 +3004,15 @@ for (let id of ['importButton', 'menuImport', 'firstImport'])
 		else
 			leaveEdit(() => startImport());
 	});
+// Lock asks about an edit not saved, as leaving it does
+$('lockButton').addEventListener('click', () => leaveEdit(() => lockNow()));
+$('menuMasterPassword').addEventListener('click', () => {
+	closeMenu();
+	if (importing)
+		notice(t('importing'), true);
+	else
+		leaveEdit(() => masterPasswordSettings());
+});
 for (let id of ['exportButton', 'menuExport'])
 	$(id).addEventListener('click', () => {
 		closeMenu();
@@ -2617,8 +3044,9 @@ for (let [b, m] of MENUS) {
 		closeMenu();
 		$(m).hidden = ! open;
 		$(b).setAttribute('aria-expanded', String(open));
+		// Import and Export are in the bar beside it when the screen is wide
 		if (open)
-			$(m).querySelector('button').focus();
+			[...$(m).querySelectorAll('button')].find(x => x.getClientRects().length > 0).focus();
 	});
 	// not on a focus going nowhere: a click on a button in Safari moves no focus, and the menu has to stay for it
 	$(b).parentNode.addEventListener('focusout', e => {
@@ -2735,22 +3163,35 @@ document.addEventListener('visibilitychange', () => {
 			hide();
 		return;
 	}
+	// back after longer than the lock allows: locked before anything is read in
+	if (idleTooLong()) {
+		lockNow();
+		return;
+	}
 	refresh();
 });
 
-// what another device saved is read in when the app comes back into sight or online, unless something is under way;
-// offline, what is on screen stays
+// what another device saved is read in when the app comes back into sight or online, unless something is under way
+// or it is locked; offline, what is on screen stays
 async function refresh() {
-	if (mode == 'view' && ! saving && ! importing && ! dialogOpen && ! Vault.offline()) {
+	if (mode == 'view' && ! saving && ! importing && ! dialogOpen && ! Vault.offline() && $('lockScreen').hidden) {
 		try {
+			// as shown: an encrypting pass may have read it already
+			let was = ! $('lockButton').hidden;
 			vault = await Vault.load(true);
+			if (was && ! Vault.isOn() && passesUnderWay == 0)
+				notice(t('lockOffElsewhere'));
 			let had = document.activeElement;
 			render();
 			tellLanded(vault);
 			// its row or item gone with the redraw: the keyboard gets a place
 			if (had && had !== document.body && (! document.contains(had) || had.getClientRects().length == 0))
 				focusInSight();
-		} catch (e) {}
+		} catch (e) {
+			// locked on another device meanwhile (the password turned on, or off and on again): what is shown goes
+			if (e instanceof Vault.Locked)
+				location.reload();
+		}
 	}
 }
 addEventListener('online', refresh);
@@ -2762,6 +3203,10 @@ async function start() {
 		vault = await Vault.load();
 	} catch (e) {
 		$('loading').hidden = true;
+		if (e instanceof Vault.Locked) {
+			showLocked();
+			return;
+		}
 		$('loadErrorText').textContent = t('couldNotLoad', e.message);
 		$('loadError').hidden = false;
 		return;
@@ -2771,6 +3216,12 @@ async function start() {
 	// the search has the cursor on a wide screen; on a phone it would open the keyboard over the list
 	if (vault.items.length > 0 && window.matchMedia('(min-width: 761px)').matches && document.hasFocus())
 		$('search').focus();
+	// turning the master password on or off, left part way here or on another device, is finished once unlocked
+	let left = Vault.unfinished();
+	if (left == 'locking')
+		finishLocking(false);
+	else if (left == 'unlocking')
+		finishUnlocking();
 }
 
 translatePage();
