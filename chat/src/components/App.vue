@@ -1084,8 +1084,8 @@ module.exports = {
             return future;
         },
         listChatsActionResponse: function(response) {
+            this.initialiseChats(response.chats, response.latestMessages);
             if (!this.isInitialisedUI) {
-                this.initialiseChats(response.chats, response.latestMessages);
                 this.buildConversations();
                 this.isInitialisedUI = true;
             }
@@ -1132,6 +1132,9 @@ module.exports = {
                             that.readChatMessagesActionResponse(replyObj, startIndex);
                             that.reduceRetrieveAllChatMessages(++index, chats, future);
                         });
+                    } else {
+                        // the other chats don't wait for one whose messages can't be read
+                        that.reduceRetrieveAllChatMessages(++index, chats, future);
                     }
                 });
             }
@@ -1298,6 +1301,10 @@ module.exports = {
         initialiseChats: function(chats, latestMessages) {
             for(var i = 0; i < chats.length; i++) {
                 let chat = chats[i];
+                // later lists only bring those made or joined on another device since
+                if (this.allChats.has(chat.chatId)) {
+                    continue;
+                }
                 this.allMessageThreads.set(chat.chatId, []);
                 let chatItem = {chatId: chat.chatId, members: chat.members
                     , otherMembers: chat.members.filter(v => v != this.username)
