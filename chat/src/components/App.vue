@@ -881,7 +881,27 @@ module.exports = {
         },
         isNoLongerPartOfChat: function(chat) {
             return (chat.members.findIndex(v => v === this.username) == -1 || chat.members.length == 0)
-                || (chat.members.findIndex(v => v === this.username) == 0 || chat.members.length == 1);
+                // whoever made the chat comes first in it too: they're out when no friend is left, or they were cut off
+                || (chat.members.findIndex(v => v === this.username) == 0 && (! chat.hasFriendsInChat || chat.cutOff));
+        },
+        // An admin's messages reach us through the copy of somebody we invited, or of whoever invited us.
+        // When that one isn't listed though they never left, they took their copy back: we were removed
+        isCutOff: function(chat, messages) {
+            let via = new Map(), left = new Set(), inviter = null;
+            messages.forEach(message => {
+                let username = message.inviteUsername;
+                if (message.type == 'RemoveMember') {
+                    left.add(message.removeUsername);
+                } else if (username == this.username) {
+                    inviter = inviter || message.author; // a member who can't see us may invite us again
+                } else if (message.type == 'Invite') {
+                    left.delete(username);
+                    via.set(username, message.author == this.username ? username : via.get(message.author));
+                }
+            });
+            return chat.admins.map(v => via.get(v) || inviter).some(v => v != null && ! left.has(v) && ! chat.members.includes(v))
+                // or nobody is left who gets our messages
+                || (! chat.admins.includes(this.username) && ! [inviter, ...via.values()].some(v => ! left.has(v) && chat.members.includes(v)));
         },
         isAdminOfEmptyChat: function(chat) {
             return chat.members.findIndex(v => v === this.username) == 0
@@ -1156,6 +1176,9 @@ module.exports = {
                 return;
             }
             chat.hasFriendsInChat = response.hasFriendsInChat;
+            if (firstGet) { // chat.members is still as listed
+                chat.cutOff = this.isCutOff(chat, response.messages);
+            }
             this.updateMessageThread(response.chatId, response.messages);
             if (response.chatId == this.selectedChatId) {
                 this.buildMessageThread(response.chatId);
