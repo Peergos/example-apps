@@ -358,6 +358,8 @@
 </template>
 <script>
 const AppIcon = require("AppIcon.vue");
+// a request the browser itself gave up on is answered like a failed one
+const fetch = (url, options) => window.fetch(url, options).catch(() => new Response(null, {status: 503}));
 
 module.exports = {
 	components: {
@@ -395,7 +397,6 @@ module.exports = {
             displayingMessages: false,
             commandQueue: [],
             executingCommands: false,
-            draftMessages: [],
             selectedChatIsReadOnly: true,
             closedChat: false,
             isInitialisedUI: false,
@@ -924,6 +925,7 @@ module.exports = {
                 this.allThreadsHashToIndex.set(chatId, hashToIndex);
             }
             let chat = this.allChats.get(chatId);
+            let unsent = messageThread.some(m => m.messageRef === null);
             for(var j = 0; j < messages.length; j++) {
                 let message = messages[j];
                 if (message.type == 'GroupState') {
@@ -977,11 +979,9 @@ module.exports = {
                     let contents = message.text;
                     let appMsg = this.createMessage(message.author, message.envelope, contents, message.attachments, null, message.messageRef, message.timestamp);
                     let appMsgKey = this.msgKey(appMsg);
-                    let draftMessageIndex = this.draftMessages.findIndex(v => v.key == appMsgKey);
-                    if (draftMessageIndex > -1) {
-                        let messageThreadIndex = this.draftMessages[draftMessageIndex].index;
+                    let messageThreadIndex = unsent ? this.draftIndex(messageThread, appMsgKey) : -1;
+                    if (messageThreadIndex > -1) {
                         messageThread[messageThreadIndex] = appMsg;
-                        this.draftMessages.splice(draftMessageIndex, 1);
                         hashToIndex.set(message.messageRef, messageThreadIndex);
                     } else {
                         hashToIndex.set(message.messageRef, messageThread.length);
@@ -994,12 +994,14 @@ module.exports = {
                     if (message.author == existingMessage.sender) {
                         existingMessage.contents = contents;
                         existingMessage.edited = true;
+                        existingMessage.stored = null;
                     }
                 } else if(message.type == 'Delete') {
                     let messageIndex = hashToIndex.get(message.deleteTarget);
                     let existingMessage = messageThread[messageIndex];
                     existingMessage.contents = "[Message Deleted]";
                     existingMessage.deleted = true;
+                    existingMessage.stored = null;
                     existingMessage.mediaFiles = [];
                     existingMessage.file = null;
                 } else if(message.type == 'ReplyTo') {
@@ -1007,11 +1009,9 @@ module.exports = {
                     let parentMessage = messageThread[messageIndex];
                     let appMsg = this.createMessage(message.author, message.envelope, message.text, message.attachments, parentMessage, message.messageRef, message.timestamp);
                     let appMsgKey = this.msgKey(appMsg);
-                    let draftMessageIndex = this.draftMessages.findIndex(v => v.key == appMsgKey);
-                    if (draftMessageIndex > -1) {
-                        let messageThreadIndex = this.draftMessages[draftMessageIndex].index;
+                    let messageThreadIndex = unsent ? this.draftIndex(messageThread, appMsgKey) : -1;
+                    if (messageThreadIndex > -1) {
                         messageThread[messageThreadIndex] = appMsg;
-                        this.draftMessages.splice(draftMessageIndex, 1);
                         hashToIndex.set(message.messageRef, messageThreadIndex);
                     } else {
                         hashToIndex.set(message.messageRef, messageThread.length);
@@ -1032,6 +1032,11 @@ module.exports = {
                         sender: msg.sender, contents: msg.contents
                         , parentMessage: this.msgKey(msg.parentMessage)};
             return JSON.stringify(key);
+        },
+        draftIndex: function(messageThread, key) {
+            let find = sendTime => messageThread.findIndex(m => m.sendTime == sendTime && this.msgKey(m) == key);
+            let index = find("");
+            return index > -1 ? index : find("Not sent"); // or the server has it and only its answer got lost
         },
         updateScrollPane: function() {
            Vue.nextTick(function() {
@@ -1079,13 +1084,17 @@ module.exports = {
                         let reply = new TextDecoder().decode(buffer);
                         that.listChatsActionResponse(JSON.parse(reply));
                     });
+                } else if (that.onDemandRefresh.length > 0) {
+                    that.onDemandRefresh.pop();
+                } else {
+                    that.setupAutomaticRefresh();
                 }
             });
             return future;
         },
         listChatsActionResponse: function(response) {
+            this.initialiseChats(response.chats, response.latestMessages);
             if (!this.isInitialisedUI) {
-                this.initialiseChats(response.chats, response.latestMessages);
                 this.buildConversations();
                 this.isInitialisedUI = true;
             }
@@ -1132,6 +1141,9 @@ module.exports = {
                             that.readChatMessagesActionResponse(replyObj, startIndex);
                             that.reduceRetrieveAllChatMessages(++index, chats, future);
                         });
+                    } else {
+                        // the other chats don't wait for one whose messages can't be read
+                        that.reduceRetrieveAllChatMessages(++index, chats, future);
                     }
                 });
             }
@@ -1298,6 +1310,10 @@ module.exports = {
         initialiseChats: function(chats, latestMessages) {
             for(var i = 0; i < chats.length; i++) {
                 let chat = chats[i];
+                // later lists only bring those made or joined on another device since
+                if (this.allChats.has(chat.chatId)) {
+                    continue;
+                }
                 this.allMessageThreads.set(chat.chatId, []);
                 let chatItem = {chatId: chat.chatId, members: chat.members
                     , otherMembers: chat.members.filter(v => v != this.username)
@@ -1428,24 +1444,25 @@ module.exports = {
             that.editMessage = null;
             let replyToMessage = this.replyToMessage;
             that.replyToMessage = null;
+            let notSent;
             if (editMessage != null) {
                 var hashToIndex = this.allThreadsHashToIndex.get(chatId);
                 let messageIndex = hashToIndex.get(editMessage.messageRef);
                 let messageThread = this.allMessageThreads.get(chatId);
                 let message = messageThread[messageIndex];
+                message.stored = message.stored || {contents: message.contents, edited: message.edited};
+                notSent = () => Object.assign(message, message.stored);
                 message.contents = text;
                 message.edited = true;
-            } else if (replyToMessage != null) {
-                that.draftMessage(chatId, text, attachments, replyToMessage);
             } else {
-                that.draftMessage(chatId, text, attachments, null);
+                notSent = that.draftMessage(chatId, text, attachments, replyToMessage);
             }
             function command() {
-                return that.executeSend(chatId, editMessage, replyToMessage, text, attachmentFileRefs);
+                return that.executeSend(chatId, editMessage, replyToMessage, text, attachmentFileRefs, notSent);
             }
             this.drainCommandQueue(() => command());
         },
-        executeSend: function(chatId, editMessage, replyToMessage, message, attachmentFileRefs) {
+        executeSend: function(chatId, editMessage, replyToMessage, message, attachmentFileRefs, notSent) {
             let that = this;
             let chat = this.allChats.get(chatId);
             let future = app.shared.util.Futures.incomplete();
@@ -1476,9 +1493,11 @@ module.exports = {
             let encoder = new TextEncoder();
             let bytes = encoder.encode(JSON.stringify(requestJson));
             fetch('/peergos-api/v1/chat/' + chatId, { method: 'PUT', body: bytes }).then(function(response) {
+                future.complete(true);
                 if (response.status === 201) {
-                    future.complete(true);
                     that.retrieveChatMessages(chatId, false);
+                } else {
+                    notSent();
                 }
             });
             return future;
@@ -1508,10 +1527,10 @@ module.exports = {
         draftMessage: function(chatId, text, attachments, parentMessage) {
             let messageThread = this.allMessageThreads.get(chatId);
             let draftMsg = this.createMessage(this.username, null, text, attachments, parentMessage, null, "");
-            this.draftMessages.push({key: this.msgKey(draftMsg), index:messageThread.length});
             messageThread.push(draftMsg);
             this.buildMessageThread(chatId);
             this.updateScrollPane();
+            return () => draftMsg.sendTime = "Not sent";
         },
         createMessage: function(author, serialised, contents, attachments, parentMessage, messageRef, timestamp) {
             let mediaFiles = [];
