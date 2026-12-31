@@ -28,13 +28,17 @@
 		<button type="button" class="primary wide-only" id="newButton">
 			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span data-i18n="newItem">New item</span>
 		</button>
+		<button type="button" class="quiet icon" id="lockButton" aria-label="Lock" title="Lock" data-i18n-label="lockNow" hidden>
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+		</button>
 		<div class="menu-wrap">
-			<button type="button" class="quiet icon phone-only" id="moreButton" aria-expanded="false" aria-label="More" title="More" data-i18n-label="more">
+			<button type="button" class="quiet icon" id="moreButton" aria-expanded="false" aria-label="More" title="More" data-i18n-label="more">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg>
 			</button>
 			<div id="moreMenu" class="menu" hidden>
-				<button type="button" id="menuImport" data-i18n="import">Import</button>
-				<button type="button" id="menuExport" data-i18n="export">Export</button>
+				<button type="button" class="phone-only" id="menuImport" data-i18n="import">Import</button>
+				<button type="button" class="phone-only" id="menuExport" data-i18n="export">Export</button>
+				<button type="button" id="menuMasterPassword" data-i18n="masterPassword">Master password</button>
 			</div>
 		</div>
 	</header>
@@ -46,6 +50,17 @@
 		<p id="loadErrorText"></p>
 		<div class="row-buttons"><button type="button" class="primary" id="retryButton" data-i18n="tryAgain">Try again</button></div>
 	</div>
+	<form id="lockScreen" class="empty-box" hidden>
+		<span class="empty-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></span>
+		<h2 data-i18n="lockedTitle">Your passwords are locked</h2>
+		<p data-i18n="lockedText">Enter your master password to unlock them.</p>
+		<div class="field unlock-field">
+			<label class="label" for="unlockPassword" data-i18n="masterPassword">Master password</label>
+			<input id="unlockPassword" type="password" autocomplete="current-password">
+			<p id="unlockError" class="hint bad" role="alert" hidden></p>
+		</div>
+		<div class="row-buttons"><button type="submit" class="primary" id="unlockButton" data-i18n="unlock">Unlock</button></div>
+	</form>
 	<section id="firstRun" class="empty-box" hidden>
 		<span class="empty-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2 20 3M16 7l3 3M14 9l2 2"/></svg></span>
 		<h2 data-i18n="firstTitle">No passwords yet</h2>
@@ -114,6 +129,7 @@
 <script src="types.js"></script>
 <script src="lib/hash-wasm/dist/argon2.umd.min.js"></script>
 <script src="protected.js"></script>
+<script src="lock.js"></script>
 <script src="formats.js"></script>
 <script src="lib/kdbxweb/dist/kdbxweb.min.js"></script>
 <script src="keepass.js"></script>
